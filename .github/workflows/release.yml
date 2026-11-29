@@ -1,0 +1,85 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  draft-release:
+    name: Create Draft Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify tag matches mygo.json version
+        run: |
+          tag_ver="${GITHUB_REF_NAME#v}"
+          cfg_ver="$(python3 -c 'import json; print(json.load(open("mygo.json"))["version"])')"
+          if [ "$tag_ver" != "$cfg_ver" ]; then
+            echo "Tag $tag_ver does not match mygo.json version $cfg_ver"
+            exit 1
+          fi
+
+      - name: Ensure draft release exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+              --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          fi
+
+  build:
+    needs: draft-release
+    name: Build (${{ matrix.name }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: macOS, os: macos-latest, platform: "darwin/arm64", extra: "--skip-dmg" }
+          - { name: Windows, os: windows-latest, platform: "windows/amd64", extra: "--skip-installer" }
+          - { name: Linux, os: ubuntu-latest, platform: "linux/amd64", extra: "" }
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check public hygiene and brand assets
+        run: |
+          python3 scripts/check_public.py --tracked
+          python3 scripts/generate_brand.py --check
+
+      - name: Build native package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
+        run: python3 scripts/build.py --platform "${{ matrix.platform }}" ${{ matrix.extra }}
+
+      - name: Verify native package
+        run: python3 scripts/check_native_package.py --platform "${{ matrix.platform }}"
+
+      - name: Package portable archive, SBOM, and SHA256SUMS
+        run: python3 scripts/package.py --platform "${{ matrix.platform }}"
+
+      - name: Upload artifacts to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 -c '
+          import glob, subprocess, os
+          files = sorted(f for f in glob.glob("dist/*/*") if os.path.isfile(f))
+          if not files:
+              raise SystemExit("No packaged files found in dist/")
+          subprocess.run(["gh", "release", "upload", os.environ["GITHUB_REF_NAME"], *files, "--clobber"], check=True)
+          '

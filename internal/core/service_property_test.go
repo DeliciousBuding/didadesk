@@ -302,3 +302,229 @@ func TestPendingWritesCancellationAndFailure(t *testing.T) {
 		t.Fatal("failed writes changed state")
 	}
 }
+
+func TestCachePreferenceAcrossSessions(t *testing.T) {
+	ctx := t.Context()
+	b := mock.New(clock)
+	store, s := createService(t, b)
+	before, err := s.Refresh(ctx)
+	if err != nil || len(before.Tasks) == 0 {
+		t.Fatal(err)
+	}
+	settings := s.Settings()
+	settings.OfflineCache = false
+	if err = s.SaveSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	after := s.Snapshot()
+	if !after.CacheDisabled || !reflect.DeepEqual(before.Tasks, after.Tasks) {
+		t.Fatal("disabling cache lost the active view")
+	}
+	if _, err := os.Stat(filepath.Join(store.dir, "cache.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("plaintext cache retained", err)
+	}
+	if _, err := s.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(store.dir, "cache.json")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("refresh recreated disabled cache", err)
+	}
+	if err := os.WriteFile(filepath.Join(store.dir, "cache.json"), []byte("unreadable"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	restart, err := NewService(b, store)
+	if err != nil || !restart.Snapshot().CacheDisabled || len(restart.Snapshot().Tasks) != 0 {
+		t.Fatal("restart consumed disabled cache", err)
+	}
+	if err := restart.ClearCache(ctx); err != nil {
+		t.Fatal(err)
+	}
+	settings.OfflineCache = true
+	if err := restart.SaveSettings(ctx, settings); err != nil {
+		t.Fatal(err)
+	}
+	if snap, err := restart.Refresh(ctx); err != nil || snap.CacheDisabled || len(disk(t, restart)) == 0 {
+		t.Fatal("failed to reenable disk cache", err)
+	}
+}
+
+func TestSessionCacheOverride(t *testing.T) {
+	store, s := createService(t, mock.New(clock))
+	oldSettings := []byte(`{"appearance":"dark"}`)
+	settingsPath := filepath.Join(store.dir, "settings.json")
+	if err := os.WriteFile(settingsPath, oldSettings, 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldCache := []byte("unreadable")
+	if err := os.WriteFile(filepath.Join(store.dir, "cache.json"), oldCache, 0600); err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewServiceWithOptions(s.backend, store, ServiceOptions{DisableCache: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.Settings().OfflineCache || !s.Snapshot().CacheDisabled || len(s.Snapshot().Tasks) != 0 {
+		t.Fatal("session override lost")
+	}
+	if snap, err := s.Refresh(t.Context()); err != nil || len(snap.Tasks) == 0 || !bytes.Equal(disk(t, s), oldCache) {
+		t.Fatal("override did not isolate disk cache", err)
+	}
+	if raw, err := os.ReadFile(settingsPath); err != nil || !bytes.Equal(raw, oldSettings) {
+		t.Fatal("override rewrote preferences", err)
+	}
+	if err := s.SaveSettings(t.Context(), s.Settings()); err != nil || !s.Snapshot().CacheDisabled {
+		t.Fatal("saved preference bypassed override", err)
+	}
+}
+
+func TestClearCacheRemovesOnlyPersistedViews(t *testing.T) {
+	ctx := t.Context()
+	b := mock.New(clock)
+	store, online := createService(t, b)
+	if _, err := online.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	offline, err := NewService(b, store)
+	if err != nil || !offline.Snapshot().Offline {
+		t.Fatal(err)
+	}
+	for _, s := range []*Service{offline, online} {
+		before := s.Snapshot()
+		if err := s.ClearCache(ctx); err != nil || !reflect.DeepEqual(before, s.Snapshot()) {
+			t.Fatal("clear changed current in-memory view", err)
+		}
+	}
+	empty, err := NewService(b, store)
+	if err != nil || len(empty.Snapshot().Tasks) != 0 {
+		t.Fatal("cleared cache survived restart", err)
+	}
+}
+
+type healthBackend struct {
+	domain.Backend
+	health domain.BackendHealth
+	err    error
+}
+
+func (b *healthBackend) Mode() string { return b.health.Mode }
+
+func (b *healthBackend) Doctor(context.Context) (domain.BackendHealth, error) { return b.health, b.err }
+
+func TestIdentityWriteGuard(t *testing.T) {
+	for _, h := range []domain.BackendHealth{
+		{Mode: "dida-cli", CookiePresent: true, MCPPresent: true},
+		{Mode: "dida-cli", CookiePresent: true, OpenAPIPresent: true},
+	} {
+		b := &healthBackend{Backend: mock.New(clock), health: h}
+		b.health.Hint = "现有提示"
+		_, s := createService(t, b)
+		ctx := t.Context()
+		h, err := s.CheckHealth(ctx)
+		if err != nil || !strings.Contains(h.Hint, "现有提示") || !strings.Contains(h.Hint, "dida account verify --json") || h != s.Snapshot().Health {
+			t.Fatal(h, err)
+		}
+		before, err := s.Refresh(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r := domain.RescheduleRequest{TaskID: "mock-note", ProjectID: "inbox-mock", Scope: domain.ScopeWholeSeries, NewDue: clock.Format(time.RFC3339), DryRun: true}
+		if _, err := s.RescheduleTask(ctx, r); err != nil {
+			t.Fatal("read-only preview blocked", err)
+		}
+		b.err = errors.New("doctor unavailable")
+		if _, err := s.CheckHealth(ctx); err == nil {
+			t.Fatal("lost doctor failure")
+		}
+		req := domain.CreateTaskRequest{ProjectID: "proj-life", Title: "test"}
+		if _, err := s.CreateTask(ctx, req); err == nil || !strings.Contains(err.Error(), "dida account verify --json") {
+			t.Fatal("unverified write allowed", err)
+		}
+		after, err := b.SyncAll(ctx)
+		if err != nil || before.Checkpoint != after.Checkpoint || len(before.Tasks) != len(after.Tasks) {
+			t.Fatal("unverified write reached backend", err)
+		}
+		b.err = nil
+		b.health.IdentityMatch = true
+		if h, err := s.CheckHealth(ctx); err != nil || h.Hint != "现有提示" {
+			t.Fatal(h, err)
+		}
+		if _, err := s.CreateTask(ctx, req); err != nil {
+			t.Fatal("verified write blocked", err)
+		}
+	}
+}
+
+func TestIdentityGuardBlocksFirstWriteBeforeExplicitDoctor(t *testing.T) {
+	ctx := t.Context()
+	// Case 1: unverified multi-channel identity blocks write even when CheckHealth was never called.
+	b := &healthBackend{
+		Backend: mock.New(clock),
+		health:  domain.BackendHealth{Mode: "dida-cli", CookiePresent: true, OpenAPIPresent: true, IdentityMatch: false},
+	}
+	_, s := createService(t, b)
+	if _, err := s.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateTask(ctx, domain.CreateTaskRequest{ProjectID: "proj-life", Title: "should-block"}); err == nil || !strings.Contains(err.Error(), "dida account verify --json") {
+		t.Fatalf("expected first write blocked by lazy identity check, got %v", err)
+	}
+
+	// Case 2: first doctor failure also blocks real writes rather than failing open.
+	b2 := &healthBackend{
+		Backend: mock.New(clock),
+		health:  domain.BackendHealth{Mode: "dida-cli"},
+		err:     errors.New("doctor timeout"),
+	}
+	_, s2 := createService(t, b2)
+	if _, err := s2.CreateTask(ctx, domain.CreateTaskRequest{ProjectID: "proj-life", Title: "should-block-on-err"}); err == nil {
+		t.Fatal("expected first write blocked when doctor fails")
+	}
+}
+
+type keyedBackend struct {
+	domain.Backend
+	mode string
+	key  string
+}
+
+func (k *keyedBackend) Mode() string     { return k.mode }
+func (k *keyedBackend) CacheKey() string { return k.key }
+
+func TestCachePartitionedByAccountKeyAndSplitWidthPreservesPrivacy(t *testing.T) {
+	ctx := t.Context()
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	bA := &keyedBackend{Backend: mock.New(clock), mode: "dida-cli", key: "dida-cli:acctA"}
+	svcA, err := NewService(bA, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svcA.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Account B sharing the same --data dir must NOT see Account A's cached tasks.
+	bB := &keyedBackend{Backend: mock.New(clock), mode: "dida-cli", key: "dida-cli:acctB"}
+	svcB, err := NewService(bB, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(svcB.Snapshot().Tasks) != 0 {
+		t.Fatalf("account B leaked %d cached tasks from account A", len(svcB.Snapshot().Tasks))
+	}
+
+	// SaveSplitWidth must never overwrite OfflineCache=false.
+	prefs := svcA.Settings()
+	prefs.OfflineCache = false
+	if err := svcA.SaveSettings(ctx, prefs); err != nil {
+		t.Fatal(err)
+	}
+	if err := svcA.SaveSplitWidth(ctx, 512); err != nil {
+		t.Fatal(err)
+	}
+	if svcA.Settings().OfflineCache || svcA.Settings().SplitListWidth != 512 {
+		t.Fatalf("SaveSplitWidth clobbered privacy setting: %+v", svcA.Settings())
+	}
+}

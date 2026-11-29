@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"strings"
@@ -167,5 +169,43 @@ func TestExecutableSelection(t *testing.T) {
 	t.Setenv("DIDA_BIN", "")
 	if New("").bin != "dida" {
 		t.Fatal("missing PATH fallback")
+	}
+}
+
+func TestChildProcessEnvironment(t *testing.T) {
+	secretKeys := []string{"AWS_SECRET_ACCESS_KEY", "RANDOM_SECRET_TOKEN", "DIDA365_TOKEN", "DIDA365_OPENAPI_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"}
+	if slices.Contains(os.Args, "--inspect-child-env") {
+		for _, key := range secretKeys {
+			if _, ok := os.LookupEnv(key); ok {
+				t.Fatalf("unexpected environment key %s", key)
+			}
+		}
+		if os.Getenv("DIDA_CONFIG_DIR") != os.Args[len(os.Args)-1] || os.Getenv("TZ") != "UTC" {
+			t.Fatal("incorrect config directory or missing allowed environment variable")
+		}
+		return
+	}
+	for _, key := range secretKeys {
+		t.Setenv(key, "synthetic")
+	}
+	t.Setenv("TZ", "UTC")
+	inherited, override := t.TempDir(), t.TempDir()
+	t.Setenv("DIDA_CONFIG_DIR", inherited)
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for config, want := range map[string]string{"": inherited, override: override} {
+		b := NewWithOptions(exe, config)
+		if raw, err := b.run(t.Context(), b.bin, "-test.run=^TestChildProcessEnvironment$", "--", "--inspect-child-env", want); err != nil {
+			t.Fatalf("child environment: %s, %v", raw, err)
+		}
+	}
+}
+
+func TestMissingBinaryDoctorGuidance(t *testing.T) {
+	h, err := New(filepath.Join(t.TempDir(), "missing-dida")).Doctor(t.Context())
+	if err == nil || h.Ready || !strings.Contains(h.Message, "--dida-bin") || !strings.Contains(h.Message, "npm i -g @delicious233/dida-cli") {
+		t.Fatal(h, err)
 	}
 }

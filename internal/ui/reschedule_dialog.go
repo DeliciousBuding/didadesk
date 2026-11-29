@@ -3,6 +3,7 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/DeliciousBuding/didadesk/internal/domain"
 	mygoui "github.com/egoist/mygo/ui"
@@ -39,7 +40,7 @@ func (m *Model) rescheduleDialog(c *mygoui.Context) {
 			})
 		})
 
-		contentScroll(c.Key("reschedule-body")).Grow(1).MaxHeight(460).Gap(12).Children(func() {
+		contentScroll(c.Key("reschedule-body")).Grow(1).MaxHeight(540).Gap(10).Children(func() {
 			// Two explicit scope cards for recurring tasks.
 			if r.task.IsRecurring() {
 				mygoui.Column(c).Gap(8).Children(func() {
@@ -148,51 +149,85 @@ func (m *Model) rescheduleDialog(c *mygoui.Context) {
 
 			// Quick target date presets.
 			now := m.now()
-			tomorrow := now.AddDate(0, 0, 1).Format("2006-01-02")
-			plusThree := now.AddDate(0, 0, 3).Format("2006-01-02")
-			mon := nextMonday(now).Format("2006-01-02")
+			tomorrowDay := now.AddDate(0, 0, 1)
+			plusThreeDay := now.AddDate(0, 0, 3)
+			monDay := nextMonday(now)
+			tomorrow := tomorrowDay.Format("2006-01-02")
+			plusThree := plusThreeDay.Format("2006-01-02")
+			mon := monDay.Format("2006-01-02")
 
 			mygoui.Column(c).Gap(6).Children(func() {
-				sectionLabel(c, "快捷目标日期")
+				mygoui.Row(c).AlignItems(mygoui.Center).Gap(8).Children(func() {
+					sectionLabel(c, "快捷目标日期")
+					mygoui.Spacer(c)
+					if mygoui.Checkbox(c.Key("reschedule-allday"), &r.allDay, "全天").
+						Label("改期全天").Disabled(r.busy).Changed() {
+						r.syncStringsFromTimes()
+						r.preview = nil
+						r.errMsg = ""
+					}
+				})
 				mygoui.Row(c).Gap(8).Children(func() {
 					for _, preset := range []struct {
 						key   string
 						label string
-						date  string
+						day   time.Time
 					}{
-						{"preset-tomorrow", "明天 (" + tomorrow[5:] + ")", tomorrow},
-						{"preset-plus3", "+3 天 (" + plusThree[5:] + ")", plusThree},
-						{"preset-monday", "下周一 (" + mon[5:] + ")", mon},
+						{"preset-tomorrow", "明天 (" + tomorrow[5:] + ")", tomorrowDay},
+						{"preset-plus3", "+3 天 (" + plusThree[5:] + ")", plusThreeDay},
+						{"preset-monday", "下周一 (" + mon[5:] + ")", monDay},
 					} {
 						preset := preset
 						mygoui.Button(c.Key(preset.key), preset.label).Height(28).Padding(0, 10).
 							FontSize(11.5).FontFeatures("tnum").Disabled(r.busy).
 							OnClick(func() {
-								r.newStart = preset.date
-								r.newDue = preset.date
-								r.preview = nil
-								r.errMsg = ""
+								r.applyPresetDay(preset.day)
 							})
 					}
 				})
 			})
 
-			// Date inputs + occurrence base date.
-			mygoui.Row(c).Gap(10).Children(func() {
-				mygoui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					sectionLabel(c, "新开始日期")
-					if mygoui.TextInput(c.Key("reschedule-new-start"), &r.newStart).
-						FillWidth().Label("新开始日期").Placeholder("YYYY-MM-DD").
-						FontFeatures("tnum").Disabled(r.busy).Changed() {
+			// Native DateInput + TimeInput pickers synced with r.newStart / r.newDue.
+			mygoui.Column(c).Padding(10, 12).Gap(8).Radius(radiusMD).
+				Background(p.cardSurface).Border(1, p.borderSubtle).Children(func() {
+				mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).Children(func() {
+					mygoui.Text(c, "新开始").Width(44).FontSize(11.5).TextColor(t.TextMuted).Shrink(0)
+					if mygoui.DateInput(c.Key("reschedule-new-start-date"), &r.startTime).
+						Grow(1).MinWidth(0).Label("新开始日期").Disabled(r.busy).Changed() {
+						if r.dueTime.Before(r.startTime) {
+							r.dueTime = time.Date(
+								r.startTime.Year(), r.startTime.Month(), r.startTime.Day(),
+								r.dueTime.Hour(), r.dueTime.Minute(), 0, 0, r.startTime.Location(),
+							)
+						}
+						r.syncStringsFromTimes()
 						r.preview = nil
+						r.errMsg = ""
+					}
+					if !r.allDay {
+						if mygoui.TimeInput(c.Key("reschedule-new-start-time"), &r.startTime).
+							Label("新开始时间").Disabled(r.busy).Changed() {
+							r.syncStringsFromTimes()
+							r.preview = nil
+							r.errMsg = ""
+						}
 					}
 				})
-				mygoui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-					sectionLabel(c, "新截止日期")
-					if mygoui.TextInput(c.Key("reschedule-new-due"), &r.newDue).
-						FillWidth().Label("新截止日期").Placeholder("YYYY-MM-DD").
-						FontFeatures("tnum").Disabled(r.busy).Changed() {
+				mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).Children(func() {
+					mygoui.Text(c, "新截止").Width(44).FontSize(11.5).TextColor(t.TextMuted).Shrink(0)
+					if mygoui.DateInput(c.Key("reschedule-new-due-date"), &r.dueTime).
+						Grow(1).MinWidth(0).Label("新截止日期").Disabled(r.busy).Changed() {
+						r.syncStringsFromTimes()
 						r.preview = nil
+						r.errMsg = ""
+					}
+					if !r.allDay {
+						if mygoui.TimeInput(c.Key("reschedule-new-due-time"), &r.dueTime).
+							Label("新截止时间").Disabled(r.busy).Changed() {
+							r.syncStringsFromTimes()
+							r.preview = nil
+							r.errMsg = ""
+						}
 					}
 				})
 			})

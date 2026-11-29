@@ -10,12 +10,9 @@ import (
 )
 
 func TestCmdShimEcho(t *testing.T) {
-	if os.Getenv("DIDADESK_ECHO_ARGV") != "1" {
-		return
-	}
 	i := slices.Index(os.Args, "--")
 	if i < 0 {
-		os.Exit(3)
+		return
 	}
 	_ = json.NewEncoder(os.Stdout).Encode(os.Args[i+1:])
 	os.Exit(0)
@@ -27,13 +24,11 @@ func TestRealWindowsCmdShim(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(t.TempDir(), "test shim.cmd")
-	if err = os.WriteFile(path, []byte("@echo off\r\n@\"%DIDADESK_TEST_EXE%\" -test.run=^TestCmdShimEcho$ -- %*\r\n"), 0600); err != nil {
+	if err = os.WriteFile(path, []byte("@echo off\r\n@\""+exe+"\" -test.run=^TestCmdShimEcho$ -- %*\r\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("DIDADESK_TEST_EXE", exe)
-	t.Setenv("DIDADESK_ECHO_ARGV", "1")
 	args := []string{"task", "create", "--title", "A & B (C) | D", "--json"}
-	raw, err := runCommand(t.Context(), path, args...)
+	raw, err := runCommand(t.Context(), path, "", args...)
 	if err != nil {
 		t.Fatal(err)
 	}

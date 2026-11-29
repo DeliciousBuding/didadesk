@@ -67,7 +67,13 @@ func (s *Store) write(name string, value any) error {
 		return clean(err)
 	}
 	defer os.Remove(file.Name())
-	err = json.NewEncoder(file).Encode(value)
+	if runtime.GOOS != "windows" {
+		// CreateTemp starts at 0600 subject to umask. Set the final owner bits explicitly.
+		err = file.Chmod(0600)
+	}
+	if err == nil {
+		err = json.NewEncoder(file).Encode(value)
+	}
 	if err == nil {
 		err = file.Sync()
 	}
@@ -107,6 +113,16 @@ func (s *Store) saveCache(mode string, r domain.SyncResult) error {
 	}
 	v[mode] = r
 	return s.write("cache.json", v)
+}
+
+func (s *Store) ClearCache() error {
+	s.cacheMu.Lock()
+	defer s.cacheMu.Unlock()
+	err := os.Remove(filepath.Join(s.dir, "cache.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	return clean(err)
 }
 
 // Close the returned file to release the OS lock; crashes release it as well.

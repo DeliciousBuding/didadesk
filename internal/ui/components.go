@@ -40,6 +40,8 @@ var (
 	iconKeyboard = lineIcon(`<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M10 13h.01M14 13h.01M18 13h.01M8 16h8"/>`)
 	iconFolder   = lineIcon(`<path d="M3 7a2 2 0 0 1 2-2h5l2 2h7a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/>`)
 	iconSparkle  = lineIcon(`<path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/>`)
+	iconLock     = lineIcon(`<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>`)
+	iconBolt     = lineIcon(`<path d="M13 2 4 14h7l-1 8 9-12h-7l1-8Z"/>`)
 )
 
 func actionButton(c *mygoui.Context, icon *mygoui.SVG, label string, primary bool) mygoui.Element {

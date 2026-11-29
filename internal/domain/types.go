@@ -193,32 +193,34 @@ func EvaluateSingleOccurrenceCapability(t Task) SingleOccurrenceCapability {
 
 // Snapshot is an immutable point-in-time read view of workspace data for the UI.
 type Snapshot struct {
-	BackendMode   string        `json:"backendMode"` // "dida-cli" or "mock"
-	BackendLabel  string        `json:"backendLabel"`
-	InboxID       string        `json:"inboxId"`
-	Checkpoint    int64         `json:"checkpoint"`
-	Projects      []Project     `json:"projects"`
-	Tasks         []Task        `json:"tasks"`
-	SyncedAt      time.Time     `json:"syncedAt"`
-	Offline       bool          `json:"offline"`
-	Syncing       bool          `json:"syncing"`
-	LastError     string        `json:"lastError,omitempty"`
-	Health        BackendHealth `json:"health"`
-	PendingWrites int           `json:"pendingWrites"`
+	BackendMode    string        `json:"backendMode"` // "dida-cli" or "mock"
+	BackendLabel   string        `json:"backendLabel"`
+	InboxID        string        `json:"inboxId"`
+	Checkpoint     int64         `json:"checkpoint"`
+	Projects       []Project     `json:"projects"`
+	Tasks          []Task        `json:"tasks"`
+	SyncedAt       time.Time     `json:"syncedAt"`
+	Offline        bool          `json:"offline"`
+	Syncing        bool          `json:"syncing"`
+	CacheDisabled  bool          `json:"cacheDisabled,omitempty"`
+	SessionNoCache bool          `json:"sessionNoCache,omitempty"`
+	LastError      string        `json:"lastError,omitempty"`
+	Health         BackendHealth `json:"health"`
+	PendingWrites  int           `json:"pendingWrites"`
 }
 
 // BackendHealth describes credential/CLI connectivity without ever exposing secret values.
 type BackendHealth struct {
-	Ready         bool   `json:"ready"`
-	Mode          string `json:"mode"`
-	Version       string `json:"version,omitempty"`
-	BinaryPath    string `json:"binaryPath,omitempty"`
-	CookiePresent bool   `json:"cookiePresent"`
-	OpenAPIPresent bool  `json:"openAPIPresent"`
-	MCPPresent    bool   `json:"mcpPresent"`
-	IdentityMatch bool   `json:"identityMatch"`
-	Message       string `json:"message"`
-	Hint          string `json:"hint,omitempty"`
+	Ready          bool   `json:"ready"`
+	Mode           string `json:"mode"`
+	Version        string `json:"version,omitempty"`
+	BinaryPath     string `json:"binaryPath,omitempty"`
+	CookiePresent  bool   `json:"cookiePresent"`
+	OpenAPIPresent bool   `json:"openAPIPresent"`
+	MCPPresent     bool   `json:"mcpPresent"`
+	IdentityMatch  bool   `json:"identityMatch"`
+	Message        string `json:"message"`
+	Hint           string `json:"hint,omitempty"`
 }
 
 // CreateTaskRequest creates a new task.
@@ -265,31 +267,37 @@ type RescheduleRequest struct {
 
 // RescheduleResult captures the outcome or dry-run preview of a reschedule operation.
 type RescheduleResult struct {
-	DryRun          bool   `json:"dryRun"`
+	DryRun          bool            `json:"dryRun"`
 	Scope           RescheduleScope `json:"scope"`
-	SeriesTaskID    string `json:"seriesTaskId"`
-	ExceptionTaskID string `json:"exceptionTaskId,omitempty"`
-	SeriesAction    string `json:"seriesAction,omitempty"`
-	NextSeriesStart string `json:"nextSeriesStart,omitempty"`
-	Summary         string `json:"summary"`
+	SeriesTaskID    string          `json:"seriesTaskId"`
+	ExceptionTaskID string          `json:"exceptionTaskId,omitempty"`
+	SeriesAction    string          `json:"seriesAction,omitempty"`
+	NextSeriesStart string          `json:"nextSeriesStart,omitempty"`
+	Summary         string          `json:"summary"`
 }
 
 // Settings stores persisted non-secret desktop preferences.
 type Settings struct {
-	Appearance   string `json:"appearance"` // "system", "light", "dark"
-	DefaultView  string `json:"defaultView"`
-	BackendMode  string `json:"backendMode"` // "auto", "dida-cli", "mock"
-	DidaBin      string `json:"didaBin,omitempty"`
-	UpcomingDays int    `json:"upcomingDays"`
+	Appearance       string  `json:"appearance"` // "system", "light", "dark"
+	DefaultView      string  `json:"defaultView"`
+	BackendMode      string  `json:"backendMode"` // "auto", "dida-cli", "mock"
+	DidaBin          string  `json:"didaBin,omitempty"`
+	DidaConfigDir    string  `json:"didaConfigDir,omitempty"`
+	UpcomingDays     int     `json:"upcomingDays"`
+	OfflineCache     bool    `json:"offlineCache"`
+	QuickCaptureKeys string  `json:"quickCaptureKeys,omitempty"`
+	SplitListWidth   float32 `json:"splitListWidth,omitempty"`
 }
 
 // DefaultSettings returns conservative defaults.
 func DefaultSettings() Settings {
 	return Settings{
-		Appearance:   "system",
-		DefaultView:  string(ViewToday),
-		BackendMode:  "auto",
-		UpcomingDays: 7,
+		Appearance:       "system",
+		DefaultView:      string(ViewToday),
+		BackendMode:      "auto",
+		UpcomingDays:     7,
+		OfflineCache:     true,
+		QuickCaptureKeys: "Alt+Shift+Space",
 	}
 }
 

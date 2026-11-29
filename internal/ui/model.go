@@ -3,6 +3,8 @@ package ui
 import (
 	"context"
 	"fmt"
+	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/DeliciousBuding/didadesk/internal/domain"
 	"github.com/egoist/mygo"
 	mygoui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 // Model owns all DidaDesk UI state and coordinates asynchronous calls to core.AppService.
@@ -33,7 +36,8 @@ type Model struct {
 	selectedTaskID  string
 	selectedRow     int
 	taskListState   mygoui.ListState
-	detailOpen      bool // Used at narrow widths (<980 DIP) to replace list with detail pane
+	detailOpen      bool    // Used at narrow widths (<980 DIP) to replace list with detail pane
+	splitListWidth  float32 // Draggable split pane width for task list on wide screens
 
 	// Quick capture state.
 	quickTitle    string
@@ -48,9 +52,17 @@ type Model struct {
 	draftContent      string
 	draftStartDate    string
 	draftDueDate      string
+	draftHasStart     bool
+	draftHasDue       bool
+	draftStartTime    time.Time
+	draftDueTime      time.Time
+	draftAllDay       bool
+	draftTags         []string
 	draftPriorityIdx  int
 	draftProjectLabel string
+	draftNoteMode     int // 0 = 编辑, 1 = 预览
 	draftDirty        bool
+	mdOptions         markdown.Options
 
 	// Delete confirmation dialog.
 	deleteOpen   bool
@@ -71,13 +83,23 @@ type Model struct {
 	appearanceChoice string
 	healthBusy       bool
 
+	// Tray, global quick-capture launcher & login startup state.
+	trayAvailable       bool
+	openAtLogin         bool
+	hotkeyStatus        string
+	hotkeyRegistered    bool
+	openLauncherFn      func()
+	onAppearanceChanged func(string)
+
 	// Async feedback & bounded transient toast state.
-	busy        bool
-	notice      string
-	isError     bool
-	noticeUntil time.Time
-	toastMu     sync.Mutex
-	toastTimer  *time.Timer
+	busy             bool
+	notice           string
+	isError          bool
+	noticeUntil      time.Time
+	toastMu          sync.Mutex
+	toastTimer       *time.Timer
+	splitSaveTimer   *time.Timer
+	pendingSplitSave float32
 
 	// Appearance override (mirrors settings.Appearance: "system"|"light"|"dark").
 	appearance string
@@ -91,6 +113,9 @@ type rescheduleState struct {
 	occurrence string
 	newStart   string
 	newDue     string
+	startTime  time.Time
+	dueTime    time.Time
+	allDay     bool
 	busy       bool
 	errMsg     string
 	preview    *domain.RescheduleResult
@@ -110,6 +135,14 @@ func NewModel(svc core.AppService) *Model {
 	if view != domain.ViewToday && view != domain.ViewInbox && view != domain.ViewUpcoming && view != domain.ViewAll {
 		view = domain.ViewToday
 	}
+	splitW := settings.SplitListWidth
+	if splitW < 280 {
+		splitW = defaultSplitListWidth
+	}
+	hotkeyKeys := strings.TrimSpace(settings.QuickCaptureKeys)
+	if hotkeyKeys == "" {
+		hotkeyKeys = domain.DefaultSettings().QuickCaptureKeys
+	}
 	m := &Model{
 		svc:              svc,
 		snapshot:         snap,
@@ -117,8 +150,10 @@ func NewModel(svc core.AppService) *Model {
 		activeNav:        string(view),
 		activeView:       view,
 		selectedRow:      -1,
+		splitListWidth:   splitW,
 		appearance:       settings.Appearance,
 		appearanceChoice: appearanceLabel(settings.Appearance),
+		hotkeyStatus:     hotkeyKeys + " · 未注册",
 	}
 	if visible := m.filteredTasks(); len(visible) > 0 {
 		m.selectTask(visible[0], false)
@@ -139,6 +174,10 @@ func (m *Model) Close() {
 	if m.toastTimer != nil {
 		m.toastTimer.Stop()
 		m.toastTimer = nil
+	}
+	if m.splitSaveTimer != nil {
+		m.splitSaveTimer.Stop()
+		m.splitSaveTimer = nil
 	}
 }
 
@@ -327,15 +366,89 @@ func (m *Model) selectTask(t domain.Task, openDetail bool) {
 	m.loadDraft(t)
 }
 
+func (m *Model) allKnownTags() []string {
+	seen := make(map[string]struct{})
+	var tags []string
+	for _, task := range m.snapshot.Tasks {
+		for _, tag := range task.Tags {
+			tag = strings.TrimSpace(tag)
+			if tag == "" {
+				continue
+			}
+			if _, ok := seen[tag]; !ok {
+				seen[tag] = struct{}{}
+				tags = append(tags, tag)
+			}
+		}
+	}
+	sort.Strings(tags)
+	return tags
+}
+
 func (m *Model) loadDraft(t domain.Task) {
+	loc := m.now().Location()
+	defaultDay := time.Date(m.now().Year(), m.now().Month(), m.now().Day(), 9, 0, 0, 0, loc)
+
 	m.draftTaskID = t.ID
 	m.draftTitle = t.Title
 	m.draftContent = t.Content
 	m.draftStartDate = formatEditableDate(t.StartDate)
 	m.draftDueDate = formatEditableDate(t.DueDate)
+	m.draftAllDay = t.AllDay
+
+	if ts, ok := parseDisplayTime(t.StartDate, loc); ok {
+		m.draftHasStart = true
+		m.draftStartTime = ts
+	} else {
+		m.draftHasStart = false
+		m.draftStartTime = defaultDay
+	}
+
+	if ts, ok := parseDisplayTime(t.DueDate, loc); ok {
+		m.draftHasDue = true
+		m.draftDueTime = ts
+	} else {
+		m.draftHasDue = false
+		m.draftDueTime = defaultDay.Add(time.Hour)
+	}
+
+	// Preserve task's explicit AllDay flag; only infer all-day for pure date strings (YYYY-MM-DD).
+	if !t.AllDay && (m.draftHasStart || m.draftHasDue) {
+		startPureDate := !m.draftHasStart || len(strings.TrimSpace(t.StartDate)) == len("2006-01-02")
+		duePureDate := !m.draftHasDue || len(strings.TrimSpace(t.DueDate)) == len("2006-01-02")
+		if startPureDate && duePureDate {
+			m.draftAllDay = true
+		}
+	}
+
+	m.draftTags = append([]string(nil), t.Tags...)
 	m.draftPriorityIdx = priorityToIndex(t.Priority)
 	m.draftProjectLabel = m.projectNameByID(t.ProjectID)
+	m.draftNoteMode = 0
 	m.draftDirty = false
+}
+
+func (m *Model) syncDraftDateStrings() {
+	if m.draftHasStart {
+		m.draftStartDate = formatPickerDateTime(m.draftStartTime, m.draftAllDay)
+	} else {
+		m.draftStartDate = ""
+	}
+	if m.draftHasDue {
+		m.draftDueDate = formatPickerDateTime(m.draftDueTime, m.draftAllDay)
+	} else {
+		m.draftDueDate = ""
+	}
+}
+
+func formatPickerDateTime(ts time.Time, allDay bool) string {
+	if ts.IsZero() {
+		return ""
+	}
+	if allDay {
+		return ts.Format("2006-01-02")
+	}
+	return ts.Format("2006-01-02 15:04")
 }
 
 func (m *Model) ensureDraftSynced(t domain.Task) {
@@ -513,11 +626,21 @@ func (m *Model) saveCurrentDraft() {
 		m.setError(fmt.Errorf("任务标题不能为空"))
 		return
 	}
+	m.syncDraftDateStrings()
 	content := m.draftContent
 	prio := indexToPriority(m.draftPriorityIdx)
 	start := strings.TrimSpace(m.draftStartDate)
 	due := strings.TrimSpace(m.draftDueDate)
+	allDay := m.draftAllDay
 	targetProjID := m.projectIDByLabel(m.draftProjectLabel)
+
+	cleanedTags := make([]string, 0, len(m.draftTags))
+	for _, tag := range m.draftTags {
+		tag = strings.TrimSpace(tag)
+		if tag != "" && !slices.Contains(cleanedTags, tag) {
+			cleanedTags = append(cleanedTags, tag)
+		}
+	}
 
 	req := domain.UpdateTaskRequest{
 		TaskID:    task.ID,
@@ -525,6 +648,9 @@ func (m *Model) saveCurrentDraft() {
 		Title:     &title,
 		Content:   &content,
 		Priority:  &prio,
+		AllDay:    &allDay,
+		Tags:      cleanedTags,
+		SetTags:   true,
 	}
 	if start != formatEditableDate(task.StartDate) {
 		req.StartDate = &start
@@ -579,12 +705,80 @@ func (m *Model) setAppearance(mode string) {
 		mygo.Theme.SetSource(mygo.ThemeSource(mode))
 		updateNativeFrame(m.win)
 	}
+	if m.onAppearanceChanged != nil {
+		m.onAppearanceChanged(mode)
+	}
 	m.runAsync("", func(ctx context.Context) (string, error) {
 		if err := m.svc.SaveSettings(ctx, next); err != nil {
 			return "", err
 		}
 		return "外观已切换为" + appearanceLabel(mode), nil
 	}, nil)
+}
+
+func (m *Model) setOfflineCache(enabled bool) {
+	next := m.settings
+	next.OfflineCache = enabled
+	m.settings = next
+	m.runAsync("", func(ctx context.Context) (string, error) {
+		if err := m.svc.SaveSettings(ctx, next); err != nil {
+			return "", err
+		}
+		if !enabled {
+			if err := m.svc.ClearCache(ctx); err != nil {
+				return "", err
+			}
+			return "已关闭离线缓存并清除本地快照（纯内存无痕态）", nil
+		}
+		return "已启用本地离线缓存", nil
+	}, nil)
+}
+
+func (m *Model) clearCacheNow() {
+	m.runAsync("正在清除本地缓存…", func(ctx context.Context) (string, error) {
+		if err := m.svc.ClearCache(ctx); err != nil {
+			return "", err
+		}
+		return "本地缓存已清除", nil
+	}, nil)
+}
+
+func (m *Model) persistSplitWidth() {
+	if m.splitListWidth < 280 {
+		return
+	}
+	width := m.splitListWidth
+	m.settings.SplitListWidth = width
+	if m.win == nil {
+		_ = m.svc.SaveSplitWidth(context.Background(), width)
+		return
+	}
+	// Debounce drag updates and persist only SplitListWidth under Core's gate so
+	// concurrent privacy settings (e.g. OfflineCache) can never be clobbered.
+	m.toastMu.Lock()
+	m.pendingSplitSave = width
+	if m.splitSaveTimer != nil {
+		m.splitSaveTimer.Stop()
+	}
+	m.splitSaveTimer = time.AfterFunc(250*time.Millisecond, func() {
+		m.toastMu.Lock()
+		finalWidth := m.pendingSplitSave
+		m.splitSaveTimer = nil
+		m.toastMu.Unlock()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = m.svc.SaveSplitWidth(ctx, finalWidth)
+	})
+	m.toastMu.Unlock()
+}
+
+func (m *Model) openQuickLauncher() {
+	if m.openLauncherFn != nil {
+		m.openLauncherFn()
+		return
+	}
+	// Fallback when running without a live native launcher window (e.g. headless tests).
+	m.focusQuick = true
 }
 
 // OpenRescheduleDialog opens the recurring-task reschedule modal for the given task.
@@ -596,22 +790,74 @@ func (m *Model) OpenRescheduleDialog(t domain.Task) {
 		scope = domain.ScopeWholeSeries
 	}
 	occ := formatOccurrenceDate(t)
-	baseDate := m.now()
-	if parsed, ok := domain.ParseTime(t.StartDate); ok {
-		baseDate = parsed.In(m.now().Location())
-	} else if parsed, ok := domain.ParseTime(t.DueDate); ok {
-		baseDate = parsed.In(m.now().Location())
+	loc := m.now().Location()
+	baseStart := time.Date(m.now().Year(), m.now().Month(), m.now().Day(), 9, 0, 0, 0, loc)
+	hasStart, hasDue := false, false
+	if parsed, ok := parseDisplayTime(t.StartDate, loc); ok {
+		baseStart = parsed
+		hasStart = true
+	} else if parsed, ok := parseDisplayTime(t.DueDate, loc); ok {
+		baseStart = parsed
+		hasStart = true
 	}
-	suggested := baseDate.AddDate(0, 0, 1).Format("2006-01-02")
+	baseDue := baseStart
+	if parsed, ok := parseDisplayTime(t.DueDate, loc); ok {
+		baseDue = parsed
+		hasDue = true
+	}
+	allDay := t.AllDay
+	if !allDay {
+		startPureDate := !hasStart || len(strings.TrimSpace(t.StartDate)) == len("2006-01-02")
+		duePureDate := !hasDue || len(strings.TrimSpace(t.DueDate)) == len("2006-01-02")
+		if (!hasStart && !hasDue) || (startPureDate && duePureDate) {
+			allDay = true
+		}
+	}
+	targetStart := baseStart.AddDate(0, 0, 1)
+	targetDue := baseDue.AddDate(0, 0, 1)
 	m.reschedule = rescheduleState{
 		open:       true,
 		task:       t,
 		capability: capResult,
 		scope:      scope,
 		occurrence: occ,
-		newStart:   suggested,
-		newDue:     suggested,
+		startTime:  targetStart,
+		dueTime:    targetDue,
+		allDay:     allDay,
+		newStart:   formatPickerDateTime(targetStart, allDay),
+		newDue:     formatPickerDateTime(targetDue, allDay),
 	}
+}
+
+func (r *rescheduleState) syncStringsFromTimes() {
+	r.newStart = formatPickerDateTime(r.startTime, r.allDay)
+	r.newDue = formatPickerDateTime(r.dueTime, r.allDay)
+}
+
+func (r *rescheduleState) applyPresetDay(day time.Time) {
+	loc := day.Location()
+	daySpan := 0
+	if !r.startTime.IsZero() && !r.dueTime.IsZero() {
+		sDay := time.Date(r.startTime.Year(), r.startTime.Month(), r.startTime.Day(), 0, 0, 0, 0, time.UTC)
+		dDay := time.Date(r.dueTime.Year(), r.dueTime.Month(), r.dueTime.Day(), 0, 0, 0, 0, time.UTC)
+		if span := int(dDay.Sub(sDay) / (24 * time.Hour)); span > 0 {
+			daySpan = span
+		}
+	}
+	if !r.startTime.IsZero() {
+		r.startTime = time.Date(day.Year(), day.Month(), day.Day(), r.startTime.Hour(), r.startTime.Minute(), 0, 0, loc)
+	} else {
+		r.startTime = time.Date(day.Year(), day.Month(), day.Day(), 9, 0, 0, 0, loc)
+	}
+	if !r.dueTime.IsZero() {
+		dueDay := day.AddDate(0, 0, daySpan)
+		r.dueTime = time.Date(dueDay.Year(), dueDay.Month(), dueDay.Day(), r.dueTime.Hour(), r.dueTime.Minute(), 0, 0, loc)
+	} else {
+		r.dueTime = r.startTime
+	}
+	r.syncStringsFromTimes()
+	r.preview = nil
+	r.errMsg = ""
 }
 
 func (m *Model) runReschedule(dryRun bool) {
@@ -645,6 +891,7 @@ func (m *Model) runReschedule(dryRun bool) {
 		newDue = newStart
 	}
 
+	allDay := r.allDay
 	req := domain.RescheduleRequest{
 		TaskID:     r.task.ID,
 		ProjectID:  r.task.ProjectID,
@@ -653,6 +900,7 @@ func (m *Model) runReschedule(dryRun bool) {
 		NewStart:   newStart,
 		NewDue:     newDue,
 		TimeZone:   r.task.TimeZone,
+		AllDay:     &allDay,
 		DryRun:     dryRun,
 	}
 	r.busy = true

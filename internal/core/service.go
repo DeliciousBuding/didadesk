@@ -16,9 +16,26 @@ type refreshFlight struct {
 	err  error
 }
 
+type ServiceOptions struct {
+	DisableCache bool
+}
+
+type identityState int
+
+const (
+	identityUnknown identityState = iota
+	identityAllowed
+	identityBlocked
+)
+
+type cacheKeyProvider interface {
+	CacheKey() string
+}
+
 type Service struct {
 	backend domain.Backend
 	store   *Store
+	opts    ServiceOptions
 	// gate serializes backend mutations, sync and disk writes. mu only protects
 	// short-lived in-memory operations and is never held across external I/O.
 	gate     chan struct{}
@@ -26,6 +43,7 @@ type Service struct {
 	snap     domain.Snapshot
 	settings domain.Settings
 	flight   *refreshFlight
+	identity identityState // gate-protected; dida-cli writes require verified identityAllowed
 }
 
 var _ AppService = (*Service)(nil)
@@ -40,7 +58,20 @@ func clean(err error) error {
 	return errors.New(domain.RedactSecrets(err.Error()))
 }
 
+func (s *Service) cacheKey() string {
+	if provider, ok := s.backend.(cacheKeyProvider); ok {
+		if k := strings.TrimSpace(provider.CacheKey()); k != "" {
+			return k
+		}
+	}
+	return s.backend.Mode()
+}
+
 func NewService(b domain.Backend, store *Store) (*Service, error) {
+	return NewServiceWithOptions(b, store, ServiceOptions{})
+}
+
+func NewServiceWithOptions(b domain.Backend, store *Store, opts ServiceOptions) (*Service, error) {
 	if b == nil || store == nil {
 		return nil, errors.New("缺少后端或存储")
 	}
@@ -48,14 +79,22 @@ func NewService(b domain.Backend, store *Store) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
+	s := &Service{backend: b, store: store, opts: opts, settings: settings, gate: make(chan struct{}, 1)}
+	if b.Mode() != "dida-cli" {
+		s.identity = identityAllowed
+	}
+	s.snap.BackendMode = b.Mode()
+	s.snap.BackendLabel = b.Label()
+	s.snap.SessionNoCache = opts.DisableCache
+	s.snap.CacheDisabled = opts.DisableCache || !settings.OfflineCache
+	if s.snap.CacheDisabled {
+		return s, nil
+	}
 	cache, err := store.cache()
 	if err != nil {
 		return nil, err
 	}
-	s := &Service{backend: b, store: store, settings: settings, gate: make(chan struct{}, 1)}
-	s.snap.BackendMode = b.Mode()
-	s.snap.BackendLabel = b.Label()
-	if r, ok := cache[b.Mode()]; ok {
+	if r, ok := cache[s.cacheKey()]; ok {
 		s.setSync(r)
 		s.snap.Offline = true
 	}
@@ -117,6 +156,39 @@ func (s *Service) SaveSettings(ctx context.Context, next domain.Settings) error 
 	if !domain.ValidAppearance(next.Appearance) || next.UpcomingDays < 1 {
 		return errors.New("外观或近期天数无效")
 	}
+	if s.settings.OfflineCache && !next.OfflineCache {
+		if err := s.store.ClearCache(); err != nil {
+			return err
+		}
+	}
+	if err := s.store.write("settings.json", next); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	s.settings = next
+	s.snap.SessionNoCache = s.opts.DisableCache
+	s.snap.CacheDisabled = s.opts.DisableCache || !next.OfflineCache
+	s.mu.Unlock()
+	return nil
+}
+
+// SaveSplitWidth updates only SplitListWidth under gate so dragging the divider
+// can never overwrite concurrent privacy/settings changes.
+func (s *Service) SaveSplitWidth(ctx context.Context, width float32) error {
+	if width < 280 {
+		return nil
+	}
+	if err := s.enter(ctx); err != nil {
+		return err
+	}
+	defer s.leave()
+	s.mu.RLock()
+	next := s.settings
+	s.mu.RUnlock()
+	if next.SplitListWidth == width {
+		return nil
+	}
+	next.SplitListWidth = width
 	if err := s.store.write("settings.json", next); err != nil {
 		return err
 	}
@@ -126,7 +198,18 @@ func (s *Service) SaveSettings(ctx context.Context, next domain.Settings) error 
 	return nil
 }
 
-func (s *Service) CheckHealth(ctx context.Context) (domain.BackendHealth, error) {
+// ClearCache removes only the persisted syncs. The current session keeps its view.
+func (s *Service) ClearCache(ctx context.Context) error {
+	if err := s.enter(ctx); err != nil {
+		return err
+	}
+	defer s.leave()
+	return s.store.ClearCache()
+}
+
+const verifyIdentityHint = "检测到多通道账号未校验一致，请先运行 dida account verify --json"
+
+func (s *Service) checkHealthLocked(ctx context.Context) (domain.BackendHealth, error) {
 	h, err := s.backend.Doctor(ctx)
 	err = clean(err)
 	h.Hint = domain.RedactSecrets(h.Hint)
@@ -134,11 +217,26 @@ func (s *Service) CheckHealth(ctx context.Context) (domain.BackendHealth, error)
 	if err != nil {
 		h.Ready = false
 		h.Message = err.Error()
+	} else if s.backend.Mode() == "dida-cli" && h.CookiePresent && (h.OpenAPIPresent || h.MCPPresent) && !h.IdentityMatch {
+		s.identity = identityBlocked
+	} else {
+		s.identity = identityAllowed
+	}
+	if s.identity == identityBlocked {
+		h.Hint = strings.TrimSpace(h.Hint + " " + verifyIdentityHint)
 	}
 	s.mu.Lock()
 	s.snap.Health = h
 	s.mu.Unlock()
 	return h, err
+}
+
+func (s *Service) CheckHealth(ctx context.Context) (domain.BackendHealth, error) {
+	if err := s.enter(ctx); err != nil {
+		return domain.BackendHealth{}, err
+	}
+	defer s.leave()
+	return s.checkHealthLocked(ctx)
 }
 
 // syncLocked runs with gate held. A failed refresh changes status only.
@@ -153,7 +251,9 @@ func (s *Service) syncLocked(ctx context.Context) error {
 		// Publish owned, immutable slices even if a backend reuses its buffers.
 		r.Projects = slices.Clone(r.Projects)
 		r.Tasks = cloneTasks(r.Tasks)
-		diskErr = s.store.saveCache(s.backend.Mode(), r)
+		if !s.snap.CacheDisabled {
+			diskErr = s.store.saveCache(s.cacheKey(), r)
+		}
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -213,6 +313,16 @@ func (s *Service) write(ctx context.Context, preview bool, change func() error) 
 		return err
 	}
 	defer s.leave()
+	if !preview {
+		if s.identity == identityUnknown {
+			if _, err := s.checkHealthLocked(ctx); err != nil {
+				return fmt.Errorf("写入前账号状态校验失败：%w", err)
+			}
+		}
+		if s.identity == identityBlocked {
+			return errors.New(verifyIdentityHint)
+		}
+	}
 	if err := change(); err != nil {
 		return clean(err)
 	}

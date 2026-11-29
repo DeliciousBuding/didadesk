@@ -127,4 +127,34 @@ func TestVisualRenderHierarchyAndSnapshots(t *testing.T) {
 			t.Fatalf("close %s: %v", dst, err)
 		}
 	}
+
+	// Render 5th scene: standalone Liquid Glass QuickCapture floating launcher (dark).
+	launcherSvc := newFakeAppService(t)
+	launcher := NewQuickCaptureView(launcherSvc)
+	launcher.nowFn = fixedTestNow
+	launcher.SetAppearance("dark")
+	launcher.title = "准备下周 MyGo 0.10 原生 UI 评审演示"
+	launcher.priority = 5
+	launcher.todayMode = true
+	launcher.projectLabel = "研发冲刺"
+	launcherImg, err := render.Still(render.Composition{
+		Width: int(float32(quickCaptureWidth) * 1.5), Height: int(float32(quickCaptureHeight) * 1.5),
+		Scale: 1.5, Frames: 2, FPS: 60, Dark: true, Locale: "zh-Hans",
+		View: func(c *mygoui.Context, _ render.Frame) { launcher.View(c) },
+	}, 1, render.Options{Renderer: render.Auto})
+	if err != nil {
+		t.Fatalf("render quick-capture-dark.png: %v", err)
+	}
+	launcherDst := filepath.Join(outDir, "quick-capture-dark.png")
+	lf, err := os.Create(launcherDst)
+	if err != nil {
+		t.Fatalf("create %s: %v", launcherDst, err)
+	}
+	if err := png.Encode(lf, launcherImg); err != nil {
+		_ = lf.Close()
+		t.Fatalf("encode %s: %v", launcherDst, err)
+	}
+	if err := lf.Close(); err != nil {
+		t.Fatalf("close %s: %v", launcherDst, err)
+	}
 }

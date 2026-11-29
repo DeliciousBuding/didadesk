@@ -14,14 +14,15 @@ import (
 
 // fakeAppService is a local lightweight in-memory AppService used only by internal/ui tests.
 type fakeAppService struct {
-	mu            sync.Mutex
-	snapshot      domain.Snapshot
-	settings      domain.Settings
-	dataDir       string
-	nextID        int
-	rescheduleLog []domain.RescheduleRequest
-	refreshCount  int
-	healthCount   int
+	mu              sync.Mutex
+	snapshot        domain.Snapshot
+	settings        domain.Settings
+	dataDir         string
+	nextID          int
+	rescheduleLog   []domain.RescheduleRequest
+	refreshCount    int
+	healthCount     int
+	clearCacheCount int
 }
 
 func fixedTestNow() time.Time {
@@ -185,6 +186,20 @@ func (f *fakeAppService) SaveSettings(_ context.Context, next domain.Settings) e
 	return nil
 }
 
+func (f *fakeAppService) SaveSplitWidth(_ context.Context, width float32) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.settings.SplitListWidth = width
+	return nil
+}
+
+func (f *fakeAppService) ClearCache(_ context.Context) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.clearCacheCount++
+	return nil
+}
+
 func (f *fakeAppService) Refresh(_ context.Context) (domain.Snapshot, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -255,6 +270,12 @@ func (f *fakeAppService) UpdateTask(_ context.Context, req domain.UpdateTaskRequ
 			}
 			if req.Priority != nil {
 				f.snapshot.Tasks[i].Priority = *req.Priority
+			}
+			if req.AllDay != nil {
+				f.snapshot.Tasks[i].AllDay = *req.AllDay
+			}
+			if req.SetTags {
+				f.snapshot.Tasks[i].Tags = append([]string(nil), req.Tags...)
 			}
 			return nil
 		}
@@ -625,9 +646,9 @@ func TestRescheduleDialogFailClosedForUnsupportedRules(t *testing.T) {
 
 func TestLayoutBoundariesNarrowAndWideLightAndDark(t *testing.T) {
 	sizes := []struct {
-		name      string
-		w, h      int
-		wantWide  bool
+		name     string
+		w, h     int
+		wantWide bool
 	}{
 		{"narrow-min", 820, 540, false},
 		{"wide-default", 1160, 740, true},
@@ -723,5 +744,320 @@ func TestSettingsDialogThemeSwitchAndDiagnostics(t *testing.T) {
 	}
 	if model.appearance != "dark" || svc.Settings().Appearance != "dark" {
 		t.Fatalf("appearance switch did not persist: model=%q svc=%q", model.appearance, svc.Settings().Appearance)
+	}
+}
+
+func TestDetailDateInputTimeInputAndClear(t *testing.T) {
+	model, svc := newTestModel(t)
+	tester := mygoui.NewTester(model.View, 1160, 740)
+	tester.SetLocale("zh-Hans")
+
+	// Select timed recurring task (has start/due time, not all-day).
+	task, ok := model.findTaskByID("task-rrule")
+	if !ok {
+		t.Fatal("task-rrule fixture missing")
+	}
+	model.selectTask(task, false)
+	tester.Frame()
+
+	// DateInput and TimeInput controls should be present.
+	if _, ok := tester.Find("开始日期"); !ok {
+		t.Fatal("expected native DateInput labeled 开始日期")
+	}
+	if _, ok := tester.Find("截止日期"); !ok {
+		t.Fatal("expected native DateInput labeled 截止日期")
+	}
+	if model.draftAllDay {
+		t.Fatal("timed task should not start as all-day")
+	}
+
+	// Open calendar popover on 开始日期 by clicking it.
+	if err := tester.Click("开始日期"); err != nil {
+		t.Fatal(err)
+	}
+	if !tester.HasText("2026年11月") {
+		t.Fatalf("expected CLDR Chinese calendar month header; texts=%q", tester.Texts())
+	}
+	// Close calendar with Escape.
+	tester.Key(0, mygoui.KeyEscape)
+
+	// Toggle 全天 checkbox hides time inputs and marks draft dirty.
+	if err := tester.Click("全天任务"); err != nil {
+		t.Fatal(err)
+	}
+	if !model.draftAllDay || !model.draftDirty {
+		t.Fatalf("expected all-day toggle to update draft: allDay=%v dirty=%v", model.draftAllDay, model.draftDirty)
+	}
+
+	// Clear dates transitions to 未设日期 state, then re-enable via 设置日期.
+	if err := tester.Click("清除日期"); err != nil {
+		t.Fatal(err)
+	}
+	if model.draftHasStart || model.draftHasDue || !tester.HasText("未设日期") {
+		t.Fatalf("expected unset date state after clear: hasStart=%v hasDue=%v", model.draftHasStart, model.draftHasDue)
+	}
+	if err := tester.Click("设置日期"); err != nil {
+		t.Fatal(err)
+	}
+	if !model.draftHasStart || !model.draftHasDue {
+		t.Fatal("expected 设置日期 to restore start/due dates")
+	}
+
+	// Save persists updated dates & all-day flag.
+	if err := tester.Click("保存修改"); err != nil {
+		t.Fatal(err)
+	}
+	saved, ok := svc.findTask(task.ID)
+	if !ok || !saved.AllDay {
+		t.Fatalf("expected saved task to persist allDay=true, got %+v", saved)
+	}
+}
+
+func (f *fakeAppService) findTask(id string) (domain.Task, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, task := range f.snapshot.Tasks {
+		if task.ID == id {
+			return task, true
+		}
+	}
+	return domain.Task{}, false
+}
+
+func TestDetailTokenFieldTagEditingAndSave(t *testing.T) {
+	model, svc := newTestModel(t)
+	tester := mygoui.NewTester(model.View, 1160, 740)
+	tester.SetLocale("zh-Hans")
+
+	task, ok := model.findTaskByID("task-rrule")
+	if !ok {
+		t.Fatal("task-rrule fixture missing")
+	}
+	model.selectTask(task, false)
+	tester.Frame()
+
+	if len(model.draftTags) != 1 || model.draftTags[0] != "例会" {
+		t.Fatalf("unexpected initial draftTags: %v", model.draftTags)
+	}
+	if err := tester.Click("任务标签"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("架构")
+	tester.Key(0, mygoui.KeyEnter)
+
+	if len(model.draftTags) != 2 || model.draftTags[1] != "架构" {
+		t.Fatalf("expected TokenField to add tag 架构, got %v", model.draftTags)
+	}
+	if !model.draftDirty {
+		t.Fatal("adding tag should mark draftDirty")
+	}
+
+	if err := tester.Click("保存修改"); err != nil {
+		t.Fatal(err)
+	}
+	saved, ok := svc.findTask("task-rrule")
+	if !ok || len(saved.Tags) != 2 || saved.Tags[1] != "架构" {
+		t.Fatalf("expected Save to persist tags via SetTags=true, got %+v", saved.Tags)
+	}
+}
+
+func TestDetailMarkdownPreviewToggle(t *testing.T) {
+	model, _ := newTestModel(t)
+	tester := mygoui.NewTester(model.View, 1160, 740)
+	tester.SetLocale("zh-Hans")
+
+	task, ok := model.findTaskByID("task-rrule")
+	if !ok {
+		t.Fatal("task-rrule fixture missing")
+	}
+	model.selectTask(task, false)
+	model.draftContent = "## 会议议程\n\n- **审视**核心指标\n- 确认发布窗口"
+	tester.Frame()
+
+	// Switch to 预览 mode.
+	if err := tester.Click("预览"); err != nil {
+		t.Fatal(err)
+	}
+	if model.draftNoteMode != 1 {
+		t.Fatalf("expected preview mode (1), got %d", model.draftNoteMode)
+	}
+	if !tester.HasText("会议议程") || !tester.HasText("审视") {
+		t.Fatalf("markdown preview missing rendered content; texts=%q", tester.Texts())
+	}
+
+	// Empty content shows explicit placeholder in preview mode.
+	model.draftContent = "   "
+	tester.Frame()
+	if !tester.HasText("暂无备注内容") {
+		t.Fatalf("expected empty markdown placeholder; texts=%q", tester.Texts())
+	}
+
+	// Switch back to 编辑 mode.
+	if err := tester.Click("编辑"); err != nil {
+		t.Fatal(err)
+	}
+	if model.draftNoteMode != 0 {
+		t.Fatalf("expected edit mode (0), got %d", model.draftNoteMode)
+	}
+}
+
+func TestRescheduleDialogPresetsSyncDateTimePickers(t *testing.T) {
+	model, _ := newTestModel(t)
+	tester := mygoui.NewTester(model.View, 1160, 740)
+	tester.SetLocale("zh-Hans")
+
+	task, _ := model.findTaskByID("task-rrule")
+	model.selectTask(task, false)
+	model.OpenRescheduleDialog(task)
+	tester.Frame()
+
+	plusThree := fixedTestNow().AddDate(0, 0, 3).Format("2006-01-02")
+	if err := tester.Click("+3 天 (" + plusThree[5:] + ")"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(model.reschedule.newStart, plusThree) ||
+		model.reschedule.startTime.Format("2006-01-02") != plusThree {
+		t.Fatalf("preset did not sync newStart and startTime: newStart=%q startTime=%v",
+			model.reschedule.newStart, model.reschedule.startTime)
+	}
+}
+
+func TestSettingsPrivacyOfflineCacheAndNoCacheFlag(t *testing.T) {
+	model, svc := newTestModel(t)
+	tester := mygoui.NewTester(model.View, 1160, 740)
+	tester.SetLocale("zh-Hans")
+
+	model.settingsOpen = true
+	tester.Frame()
+
+	if !tester.HasText("隐私与离线缓存") || !tester.HasText("启用本地离线缓存") {
+		t.Fatalf("privacy card missing in settings dialog: %q", tester.Texts())
+	}
+
+	// Toggle offline cache switch off -> persists OfflineCache=false and clears cache.
+	if err := tester.Click("切换本地离线缓存"); err != nil {
+		t.Fatal(err)
+	}
+	if svc.Settings().OfflineCache {
+		t.Fatal("expected OfflineCache=false after toggling switch off")
+	}
+	if svc.clearCacheCount != 1 {
+		t.Fatalf("expected ClearCache called once on disabling offline cache, got %d", svc.clearCacheCount)
+	}
+
+	// Explicit "立即清除本地缓存" button triggers ClearCache again.
+	if err := tester.Click("立即清除本地缓存"); err != nil {
+		t.Fatal(err)
+	}
+	if svc.clearCacheCount != 2 {
+		t.Fatalf("expected ClearCache called twice, got %d", svc.clearCacheCount)
+	}
+
+	// Disabling cache via preference keeps the switch visible so user can re-enable it.
+	model.snapshot.CacheDisabled = true
+	model.snapshot.SessionNoCache = false
+	tester.Frame()
+	if !tester.HasText("启用本地离线缓存") || tester.HasText("本次以 --no-cache 纯内存无痕启动") {
+		t.Fatalf("preference-disabled cache should keep switch editable; texts=%q", tester.Texts())
+	}
+
+	// Only explicit session --no-cache (SessionNoCache=true) hides the switch and shows read-only notice.
+	model.snapshot.SessionNoCache = true
+	tester.Frame()
+	if !tester.HasText("本次以 --no-cache 纯内存无痕启动") {
+		t.Fatalf("expected --no-cache read-only badge; texts=%q", tester.Texts())
+	}
+}
+
+func TestMidnightTimedTaskAndOvernightPresetPreservation(t *testing.T) {
+	model, _ := newTestModel(t)
+	loc := fixedTestNow().Location()
+
+	// Explicit timed task at 00:00 (AllDay=false) must NOT silently flip to AllDay=true.
+	midnight := domain.Task{
+		ID:        "task-midnight",
+		ProjectID: "proj-dev",
+		Title:     "零点定时发布",
+		AllDay:    false,
+		StartDate: "2026-11-29 00:00",
+		DueDate:   "2026-11-29 00:00",
+	}
+	model.loadDraft(midnight)
+	if model.draftAllDay {
+		t.Fatal("midnight timed task (AllDay=false) should not be coerced to draftAllDay=true")
+	}
+	model.syncDraftDateStrings()
+	if model.draftDueDate != "2026-11-29 00:00" {
+		t.Fatalf("expected timed 00:00 preserved, got %q", model.draftDueDate)
+	}
+
+	// Overnight task (23:00 -> next day 01:00) keeps 1-day span on preset reschedule.
+	overnight := domain.Task{
+		ID:        "task-overnight",
+		ProjectID: "proj-dev",
+		Title:     "跨夜割接窗口",
+		AllDay:    false,
+		StartDate: "2026-11-29 23:00",
+		DueDate:   "2026-11-30 01:00",
+	}
+	model.OpenRescheduleDialog(overnight)
+	if model.reschedule.allDay {
+		t.Fatal("overnight timed task should not become allDay")
+	}
+	targetDay := time.Date(2026, 12, 2, 0, 0, 0, 0, loc)
+	model.reschedule.applyPresetDay(targetDay)
+	if model.reschedule.newStart != "2026-12-02 23:00" || model.reschedule.newDue != "2026-12-03 01:00" {
+		t.Fatalf("overnight span inverted: start=%q due=%q", model.reschedule.newStart, model.reschedule.newDue)
+	}
+}
+
+func TestQuickCaptureLauncherCreatesTaskAndDismissesOnEscape(t *testing.T) {
+	svc := newFakeAppService(t)
+	launcher := NewQuickCaptureView(svc)
+	launcher.nowFn = fixedTestNow
+	var createdTask domain.Task
+	dismissed := 0
+	launcher.onCreated = func(tk domain.Task) { createdTask = tk }
+	launcher.onDismiss = func() { dismissed++ }
+
+	tester := mygoui.NewTester(launcher.View, quickCaptureWidth, quickCaptureHeight)
+	tester.SetLocale("zh-Hans")
+
+	if err := tester.Click("优先级 高"); err != nil {
+		t.Fatal(err)
+	}
+	if launcher.priority != domain.PriorityHigh {
+		t.Fatalf("expected high priority selected, got %d", launcher.priority)
+	}
+
+	if err := tester.Click("全局速记输入框"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("验证全局速记浮窗体验")
+	tester.Key(0, mygoui.KeyEnter)
+
+	if createdTask.ID == "" || createdTask.Title != "验证全局速记浮窗体验" {
+		t.Fatalf("expected launcher to create task on Enter, got %+v", createdTask)
+	}
+	if createdTask.Priority != domain.PriorityHigh {
+		t.Fatalf("expected created task priority High, got %d", createdTask.Priority)
+	}
+	if createdTask.DueDate != fixedTestNow().Format("2006-01-02") {
+		t.Fatalf("expected Today mode to set today's dueDate, got %q", createdTask.DueDate)
+	}
+	if dismissed != 1 {
+		t.Fatalf("expected dismiss callback after creation, got %d", dismissed)
+	}
+
+	// Switch to Inbox mode and press Escape to dismiss immediately.
+	if err := tester.Click("收件箱"); err != nil {
+		t.Fatal(err)
+	}
+	if launcher.todayMode {
+		t.Fatal("expected todayMode=false after switching to 收件箱")
+	}
+	tester.Key(0, mygoui.KeyEscape)
+	if dismissed != 2 {
+		t.Fatalf("expected Escape to trigger dismiss, got %d", dismissed)
 	}
 }

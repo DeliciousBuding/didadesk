@@ -24,7 +24,7 @@ func (m *Model) taskListPane(c *mygoui.Context, p surfacePalette, narrow bool) {
 	}
 	m.selectedRow = matchedRow
 
-	mygoui.Column(c).Grow(1).MinWidth(0).MinHeight(0).Padding(18, 18, 12, 20).Gap(12).Children(func() {
+	mygoui.Column(c).Fill().MinWidth(0).MinHeight(0).Padding(18, 18, 12, 20).Gap(12).Children(func() {
 		// Header row: view title + tnum count + local search filter.
 		mygoui.Row(c).Shrink(0).Gap(12).AlignItems(mygoui.Center).Children(func() {
 			mygoui.Column(c).Grow(1).MinWidth(0).Gap(2).Children(func() {
@@ -215,7 +215,7 @@ func (m *Model) taskRow(c *mygoui.Context, t *mygoui.Theme, p surfacePalette, ta
 	row.Children(func() {
 		// Left circular completion button colored by priority.
 		completeBtn := mygoui.ButtonBase(c.Key("complete-"+task.ID)).Size(18, 18).Radius(9).Shrink(0).
-			Role(mygoui.RoleButton).Label("完成任务 " + task.Title).Tooltip("标记「" + task.Title + "」为已完成").
+			Role(mygoui.RoleButton).Label("完成任务 "+task.Title).Tooltip("标记「"+task.Title+"」为已完成").
 			Border(1.6, prioCol).
 			Disabled(m.busy).
 			OnClick(func() { m.completeTask(task) })

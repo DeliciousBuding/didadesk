@@ -3,9 +3,11 @@ package ui
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/DeliciousBuding/didadesk/internal/domain"
 	mygoui "github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 )
 
 func (m *Model) detailPane(c *mygoui.Context, p surfacePalette, task domain.Task, hasTask bool, fullWidth bool) {
@@ -14,7 +16,8 @@ func (m *Model) detailPane(c *mygoui.Context, p surfacePalette, task domain.Task
 	if fullWidth {
 		pane.Grow(1)
 	} else {
-		pane.Width(detailWidth).Shrink(0)
+		// Inside ui.Split, the detail pane fills the second pane naturally.
+		pane.Fill()
 	}
 
 	pane.Children(func() {
@@ -50,7 +53,7 @@ func (m *Model) detailPane(c *mygoui.Context, p surfacePalette, task domain.Task
 		mygoui.Divider(c)
 
 		// Scrollable editor body with 16px right overlay-scrollbar gutter.
-		contentScroll(c.Key("detail-scroll")).Grow(1).Padding(14, 18, 16, 18).Gap(14).Children(func() {
+		contentScroll(c.Key("detail-scroll")).Grow(1).Padding(12, 18, 14, 18).Gap(10).Children(func() {
 			// Recurring banner + prominent "改期…" trigger (killer feature).
 			if task.IsRecurring() {
 				capResult := domain.EvaluateSingleOccurrenceCapability(task)
@@ -93,34 +96,137 @@ func (m *Model) detailPane(c *mygoui.Context, p surfacePalette, task domain.Task
 				}
 			})
 
-			// Dates: start & due date.
-			mygoui.Column(c).Gap(6).Children(func() {
-				mygoui.Row(c).AlignItems(mygoui.Center).Children(func() {
+			// Dates: native DateInput + TimeInput with unset/clear & all-day toggle.
+			mygoui.Column(c).Gap(8).Children(func() {
+				mygoui.Row(c).AlignItems(mygoui.Center).Gap(8).Children(func() {
 					sectionLabel(c, "日程时间")
 					mygoui.Spacer(c)
+					if m.draftHasStart || m.draftHasDue {
+						if mygoui.Checkbox(c.Key("detail-allday"), &m.draftAllDay, "全天").
+							Label("全天任务").Changed() {
+							m.syncDraftDateStrings()
+							m.draftDirty = true
+						}
+					}
 					if !task.IsRecurring() {
 						mygoui.Button(c.Key("detail-quick-reschedule"), "快捷改期…").Height(24).Padding(0, 8).
 							FontSize(11).OnClick(func() { m.OpenRescheduleDialog(task) })
 					}
 				})
-				mygoui.Row(c).Gap(8).Children(func() {
-					mygoui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-						mygoui.Text(c, "开始").FontSize(11).TextColor(t.TextMuted)
-						if mygoui.TextInput(c.Key("detail-start"), &m.draftStartDate).
-							FillWidth().Label("开始日期").Placeholder("YYYY-MM-DD").
-							FontFeatures("tnum").Changed() {
+
+				if !m.draftHasStart && !m.draftHasDue {
+					mygoui.Row(c).Padding(8, 10).Gap(8).Radius(radiusMD).
+						Background(p.cardSurface).Border(1, p.borderSubtle).AlignItems(mygoui.Center).Children(func() {
+						mygoui.Icon(c, iconCalendar).FontSize(14).TextColor(t.TextMuted)
+						mygoui.Text(c, "未设日期").FontSize(12).TextColor(t.TextMuted).Grow(1).MinWidth(0)
+						mygoui.Button(c.Key("detail-enable-date"), "设置日期").Height(26).Padding(0, 10).
+							FontSize(11.5).OnClick(func() {
+							now := m.now()
+							base := time.Date(now.Year(), now.Month(), now.Day(), 9, 0, 0, 0, now.Location())
+							m.draftHasStart = true
+							m.draftHasDue = true
+							m.draftStartTime = base
+							m.draftDueTime = base.Add(time.Hour)
+							m.draftAllDay = true
+							m.syncDraftDateStrings()
 							m.draftDirty = true
-						}
+						})
 					})
-					mygoui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-						mygoui.Text(c, "截止").FontSize(11).TextColor(t.TextMuted)
-						if mygoui.TextInput(c.Key("detail-due"), &m.draftDueDate).
-							FillWidth().Label("截止日期").Placeholder("YYYY-MM-DD").
-							FontFeatures("tnum").Changed() {
-							m.draftDirty = true
-						}
+				} else {
+					mygoui.Column(c).Padding(8, 10).Gap(6).Radius(radiusMD).
+						Background(p.cardSurface).Border(1, p.borderSubtle).Children(func() {
+						// Start date & time row.
+						mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).Children(func() {
+							mygoui.Text(c, "开始").Width(30).FontSize(11.5).TextColor(t.TextMuted).Shrink(0)
+							if m.draftHasStart {
+								if mygoui.DateInput(c.Key("detail-start-date"), &m.draftStartTime).
+									Grow(1).MinWidth(0).Label("开始日期").Changed() {
+									if m.draftHasDue && m.draftDueTime.Before(m.draftStartTime) {
+										m.draftDueTime = m.draftStartTime
+									}
+									m.syncDraftDateStrings()
+									m.draftDirty = true
+								}
+								if !m.draftAllDay {
+									if mygoui.TimeInput(c.Key("detail-start-time"), &m.draftStartTime).
+										Label("开始时间").Changed() {
+										m.syncDraftDateStrings()
+										m.draftDirty = true
+									}
+								}
+								iconButton(c.Key("detail-clear-start"), iconClose, "清除开始日期").
+									Size(24, 24).OnClick(func() {
+									m.draftHasStart = false
+									m.syncDraftDateStrings()
+									m.draftDirty = true
+								})
+							} else {
+								mygoui.Button(c.Key("detail-set-start"), "设置开始日期").Height(26).Padding(0, 10).
+									FontSize(11.5).OnClick(func() {
+									base := m.draftDueTime
+									if base.IsZero() {
+										now := m.now()
+										base = time.Date(now.Year(), now.Month(), now.Day(), 9, 0, 0, 0, now.Location())
+									}
+									m.draftHasStart = true
+									m.draftStartTime = base
+									m.syncDraftDateStrings()
+									m.draftDirty = true
+								})
+							}
+						})
+
+						// Due date & time row.
+						mygoui.Row(c).Gap(8).AlignItems(mygoui.Center).Children(func() {
+							mygoui.Text(c, "截止").Width(30).FontSize(11.5).TextColor(t.TextMuted).Shrink(0)
+							if m.draftHasDue {
+								if mygoui.DateInput(c.Key("detail-due-date"), &m.draftDueTime).
+									Grow(1).MinWidth(0).Label("截止日期").Changed() {
+									m.syncDraftDateStrings()
+									m.draftDirty = true
+								}
+								if !m.draftAllDay {
+									if mygoui.TimeInput(c.Key("detail-due-time"), &m.draftDueTime).
+										Label("截止时间").Changed() {
+										m.syncDraftDateStrings()
+										m.draftDirty = true
+									}
+								}
+								iconButton(c.Key("detail-clear-due"), iconClose, "清除截止日期").
+									Size(24, 24).OnClick(func() {
+									m.draftHasDue = false
+									m.syncDraftDateStrings()
+									m.draftDirty = true
+								})
+							} else {
+								mygoui.Button(c.Key("detail-set-due"), "设置截止日期").Height(26).Padding(0, 10).
+									FontSize(11.5).OnClick(func() {
+									base := m.draftStartTime
+									if base.IsZero() {
+										now := m.now()
+										base = time.Date(now.Year(), now.Month(), now.Day(), 10, 0, 0, 0, now.Location())
+									}
+									m.draftHasDue = true
+									m.draftDueTime = base
+									m.syncDraftDateStrings()
+									m.draftDirty = true
+								})
+							}
+						})
+
+						// Clear all schedule dates convenience action.
+						mygoui.Row(c).AlignItems(mygoui.Center).Children(func() {
+							mygoui.Spacer(c)
+							mygoui.Button(c.Key("detail-clear-all-dates"), "清除").Height(22).Padding(0, 8).
+								FontSize(11).Label("清除日期").OnClick(func() {
+								m.draftHasStart = false
+								m.draftHasDue = false
+								m.syncDraftDateStrings()
+								m.draftDirty = true
+							})
+						})
 					})
-				})
+				}
 			})
 
 			// Move list selector.
@@ -133,30 +239,43 @@ func (m *Model) detailPane(c *mygoui.Context, p surfacePalette, task domain.Task
 				}
 			})
 
-			// Content / Notes multi-line textarea.
-			mygoui.Column(c).Gap(5).Children(func() {
-				sectionLabel(c, "备注")
-				if mygoui.TextArea(c.Key("detail-content"), &m.draftContent).
-					FillWidth().Height(96).Label("任务备注").Placeholder("补充说明、上下文或执行要点…").Changed() {
-					m.draftDirty = true
+			// Content / Notes multi-line textarea with Edit / Markdown Preview toggle.
+			mygoui.Column(c).Gap(6).Children(func() {
+				mygoui.Row(c).AlignItems(mygoui.Center).Gap(8).Children(func() {
+					sectionLabel(c, "备注")
+					mygoui.Spacer(c)
+					mygoui.Segmented(c.Key("detail-note-mode"), &m.draftNoteMode, "编辑", "预览").
+						Height(24).Label("备注模式")
+				})
+				if m.draftNoteMode == 1 {
+					mygoui.Column(c).FillWidth().MinHeight(76).Padding(9, 11).Radius(radiusMD).
+						Background(p.cardSurface).Border(1, p.borderSubtle).Children(func() {
+						if strings.TrimSpace(m.draftContent) == "" {
+							mygoui.Text(c, "暂无备注内容").FontSize(12).TextColor(t.TextMuted)
+						} else {
+							m.mdOptions.Theme = &markdown.Theme{
+								FontSize:     12.5,
+								BlockSpacing: 0.75,
+							}
+							markdown.View(c.Key("detail-content-md"), m.draftContent, &m.mdOptions).FillWidth()
+						}
+					})
+				} else {
+					if mygoui.TextArea(c.Key("detail-content"), &m.draftContent).
+						FillWidth().Height(76).Label("任务备注").Placeholder("补充说明、Markdown 列表或执行要点…").Changed() {
+						m.draftDirty = true
+					}
 				}
 			})
 
-			// Tags (read-only crisp pills).
-			if len(task.Tags) > 0 {
-				mygoui.Column(c).Gap(6).Children(func() {
-					sectionLabel(c, "标签")
-					mygoui.Row(c).Gap(6).Wrap().Children(func() {
-						for _, tag := range task.Tags {
-							mygoui.Row(c).Padding(2, 8).Gap(4).Radius(99).
-								Background(t.Surface).Border(1, p.borderSubtle).AlignItems(mygoui.Center).Children(func() {
-								mygoui.Icon(c, iconTag).FontSize(11).TextColor(t.TextMuted)
-								mygoui.Text(c, tag).FontSize(11).TextColor(t.Text).SingleLine()
-							})
-						}
-					})
-				})
-			}
+			// Native TokenField tag editor with auto-complete from known tags.
+			mygoui.Column(c).Gap(6).Children(func() {
+				sectionLabel(c, "标签")
+				if mygoui.TokenField(c.Key("detail-tags"), &m.draftTags, m.allKnownTags()).
+					FillWidth().Placeholder("输入标签回车添加…").Label("任务标签").Changed() {
+					m.draftDirty = true
+				}
+			})
 
 			// Checklist read-only preview.
 			if len(task.Items) > 0 {

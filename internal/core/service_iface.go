@@ -13,6 +13,8 @@ type AppService interface {
 	Settings() domain.Settings
 	DataDir() string
 	SaveSettings(ctx context.Context, next domain.Settings) error
+	SaveSplitWidth(ctx context.Context, width float32) error
+	ClearCache(ctx context.Context) error
 	Refresh(ctx context.Context) (domain.Snapshot, error)
 	CheckHealth(ctx context.Context) (domain.BackendHealth, error)
 	CreateTask(ctx context.Context, req domain.CreateTaskRequest) (domain.Task, error)

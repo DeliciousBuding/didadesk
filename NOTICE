@@ -1,0 +1,9 @@
+DidaDesk
+Copyright (c) 2026 DidaDesk Contributors
+
+This product uses open-source libraries including:
+- MyGo (github.com/egoist/mygo) for native GPU-rendered desktop UI and platform integration
+- Go standard library and supporting Go modules recorded in go.mod / CycloneDX SBOM artifacts
+
+DidaDesk is an independent open-source desktop companion for DidaCLI and
+Dida365 / TickTick workflows. It is not affiliated with or endorsed by Appest.

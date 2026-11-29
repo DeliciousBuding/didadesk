@@ -3,11 +3,16 @@ package didacli
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
+	"runtime"
+	"strings"
 	"time"
 
 	"github.com/DeliciousBuding/didadesk/internal/domain"
@@ -15,13 +20,22 @@ import (
 
 type Runner func(context.Context, string, ...string) ([]byte, error)
 type Backend struct {
-	bin string
-	run Runner
+	bin       string
+	configDir string
+	run       Runner
 }
 
 var _ domain.Backend = (*Backend)(nil)
 
-func New(bin string) *Backend { return NewWithRunner(bin, runCommand) }
+func New(bin string) *Backend { return NewWithOptions(bin, "") }
+
+func NewWithOptions(bin, configDir string) *Backend {
+	b := NewWithRunner(bin, func(ctx context.Context, bin string, args ...string) ([]byte, error) {
+		return runCommand(ctx, bin, configDir, args...)
+	})
+	b.configDir = strings.TrimSpace(configDir)
+	return b
+}
 
 func NewWithRunner(bin string, runner Runner) *Backend {
 	if bin == "" {
@@ -30,23 +44,67 @@ func NewWithRunner(bin string, runner Runner) *Backend {
 	if bin == "" {
 		bin = "dida"
 	}
-	return &Backend{bin, runner}
+	return &Backend{bin: bin, run: runner}
 }
 
 func (*Backend) Mode() string { return "dida-cli" }
 
 func (*Backend) Label() string { return "DidaCLI" }
 
-func runCommand(ctx context.Context, bin string, args ...string) ([]byte, error) {
+// CacheKey partitions local offline cache by effective DIDA_CONFIG_DIR so
+// switching --dida-config-dir never loads another account's cached tasks.
+func (b *Backend) CacheKey() string {
+	dir := strings.TrimSpace(b.configDir)
+	if dir == "" {
+		dir = strings.TrimSpace(os.Getenv("DIDA_CONFIG_DIR"))
+	}
+	if dir == "" {
+		return b.Mode()
+	}
+	if abs, err := filepath.Abs(dir); err == nil {
+		dir = abs
+	}
+	dir = filepath.Clean(dir)
+	if runtime.GOOS == "windows" {
+		dir = strings.ToLower(dir)
+	}
+	sum := sha256.Sum256([]byte(dir))
+	return b.Mode() + ":" + hex.EncodeToString(sum[:8])
+}
+
+func childEnv(configDir string) []string {
+	keys := []string{"PATH", "HOME", "TZ", "NO_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+	if runtime.GOOS == "windows" {
+		keys = append(keys, "PATHEXT", "SystemRoot", "WINDIR", "ComSpec", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP")
+	} else {
+		keys = append(keys, "USER", "LOGNAME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "TMPDIR", "LANG", "LC_ALL")
+	}
+	env := make([]string, 0, len(keys)+1) // An empty but non-nil Env also prevents inheritance.
+	for _, key := range keys {
+		if value, ok := os.LookupEnv(key); ok {
+			env = append(env, key+"="+value)
+		}
+	}
+	if configDir == "" {
+		configDir = os.Getenv("DIDA_CONFIG_DIR")
+	}
+	if configDir != "" {
+		env = append(env, "DIDA_CONFIG_DIR="+configDir)
+	}
+	return env
+}
+
+func runCommand(ctx context.Context, bin, configDir string, args ...string) ([]byte, error) {
 	path, err := exec.LookPath(bin)
 	if err != nil {
-		return nil, errors.New("找不到 DidaCLI 可执行文件")
+		return nil, errors.New("找不到 DidaCLI 可执行文件，请运行 npm i -g @delicious233/dida-cli 或使用 --dida-bin 指定路径")
 	}
 	cmd, err := command(ctx, path, args)
 	if err != nil {
 		return nil, err
 	}
 	cmd.WaitDelay = time.Second
+	cmd.Env = childEnv(configDir)
 	return cmd.Output()
 }
 

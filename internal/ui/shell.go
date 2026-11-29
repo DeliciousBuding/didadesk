@@ -322,18 +322,26 @@ func (m *Model) workspaceCanvas(c *mygoui.Context, p surfacePalette) {
 			selectedTask, hasSelected := m.findTaskByID(m.selectedTaskID)
 			showDetailOnly := narrow && m.detailOpen && hasSelected
 
-			mygoui.Row(c).Grow(1).MinHeight(0).MinWidth(0).AlignItems(mygoui.Stretch).Children(func() {
-				if !showDetailOnly {
-					m.taskListPane(c, p, narrow)
+			if !narrow {
+				if m.splitListWidth < 280 {
+					m.splitListWidth = defaultSplitListWidth
 				}
-				if !narrow {
-					// Subtle vertical divider + fixed right detail pane on wide screens.
-					mygoui.Box(c).Width(1).FillHeight().Background(p.borderSubtle).Shrink(0)
-					m.detailPane(c, p, selectedTask, hasSelected, false)
-				} else if showDetailOnly {
-					m.detailPane(c, p, selectedTask, hasSelected, true)
+				split := mygoui.Split(c.Key("workspace-split"), &m.splitListWidth,
+					func() { m.taskListPane(c, p, false) },
+					func() { m.detailPane(c, p, selectedTask, hasSelected, false) },
+				).SplitReset(defaultSplitListWidth).Grow(1).MinHeight(0).MinWidth(0)
+				if split.Changed() {
+					m.persistSplitWidth()
 				}
-			})
+			} else {
+				mygoui.Row(c).Grow(1).MinHeight(0).MinWidth(0).AlignItems(mygoui.Stretch).Children(func() {
+					if !showDetailOnly {
+						m.taskListPane(c, p, true)
+					} else {
+						m.detailPane(c, p, selectedTask, hasSelected, true)
+					}
+				})
+			}
 		})
 	})
 }

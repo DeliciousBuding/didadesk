@@ -60,6 +60,14 @@ func (m *Model) commandPaletteItems() []paletteItem {
 			run:      func() { m.focusQuick = true },
 		},
 		paletteItem{
+			key:      "cmd-open-launcher",
+			label:    "打开速记浮窗",
+			subtitle: formatHotkeyDisplay(m.settings.QuickCaptureKeys),
+			category: "命令",
+			icon:     iconBolt,
+			run:      func() { m.openQuickLauncher() },
+		},
+		paletteItem{
 			key:      "cmd-refresh",
 			label:    "同步刷新数据",
 			subtitle: "Ctrl+R",

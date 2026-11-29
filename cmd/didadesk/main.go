@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"log"
 	"os"
-	"os/exec"
 	"runtime"
 	"strings"
 	"time"
@@ -27,6 +26,8 @@ func main() {
 		useMock        bool
 		useDidaCLI     bool
 		didaBin        string
+		didaConfigDir  string
+		noCache        bool
 		dataDir        string
 		appearanceFlag string
 		autoClose      time.Duration
@@ -38,7 +39,9 @@ func main() {
 	flags.BoolVar(&useMock, "mock", false, "使用内置确定性 Synthetic Mock 后端（不触碰真实滴答账号）")
 	flags.BoolVar(&useDidaCLI, "didacli", false, "强制使用本机 DidaCLI JSON 协议后端")
 	flags.StringVar(&didaBin, "dida-bin", "", "指定 dida 可执行文件路径（也可设置 DIDA_BIN）")
-	flags.StringVar(&dataDir, "data", "", "独立私有数据目录（存放非敏感缓存与外观设置）")
+	flags.StringVar(&didaConfigDir, "dida-config-dir", "", "指定 DidaCLI 独立凭据目录")
+	flags.BoolVar(&noCache, "no-cache", false, "本次运行仅在内存中保存任务，不读取或写入离线缓存")
+	flags.StringVar(&dataDir, "data", "", "独立私有数据目录（存放任务缓存与设置）")
 	flags.StringVar(&appearanceFlag, "appearance", "", "启动外观覆盖：system | light | dark")
 	flags.DurationVar(&autoClose, "auto-close", 0, "调试与真机验收：启动稳定后自动退出窗口的延迟（如 3s）")
 	flags.StringVar(&screenshotPath, "screenshot", "", "调试与真机验收：配合 --auto-close 在退出前截取原生窗口 PNG")
@@ -51,6 +54,9 @@ func main() {
 	}
 	if useMock && useDidaCLI {
 		log.Fatal("--mock 与 --didacli 不能同时指定")
+	}
+	if screenshotPath != "" && !useMock {
+		log.Fatal("--screenshot 需要显式指定 --mock，以保护真实账号的日程隐私")
 	}
 
 	store, err := core.NewStore(dataDir)
@@ -73,8 +79,8 @@ func main() {
 		settings = domain.DefaultSettings()
 	}
 
-	backend := selectBackend(useMock, useDidaCLI, didaBin, settings)
-	svc, err := core.NewService(backend, store)
+	backend := selectBackend(useMock, useDidaCLI, didaBin, didaConfigDir, settings)
+	svc, err := core.NewServiceWithOptions(backend, store, core.ServiceOptions{DisableCache: noCache})
 	if err != nil {
 		log.Fatalf("初始化应用服务失败: %v", err)
 	}
@@ -120,7 +126,7 @@ func main() {
 	}
 }
 
-func selectBackend(useMock, useDidaCLI bool, didaBin string, settings domain.Settings) domain.Backend {
+func selectBackend(useMock, useDidaCLI bool, didaBin, didaConfigDir string, settings domain.Settings) domain.Backend {
 	if useMock {
 		return mock.New(time.Now())
 	}
@@ -128,24 +134,11 @@ func selectBackend(useMock, useDidaCLI bool, didaBin string, settings domain.Set
 	if bin == "" {
 		bin = strings.TrimSpace(settings.DidaBin)
 	}
-	if bin == "" {
-		bin = strings.TrimSpace(os.Getenv("DIDA_BIN"))
-	}
-	if useDidaCLI || settings.BackendMode == "dida-cli" {
-		return didacli.New(bin)
-	}
-	if settings.BackendMode == "mock" {
+	if !useDidaCLI && settings.BackendMode == "mock" {
 		return mock.New(time.Now())
 	}
-
-	// Auto mode: prefer local DidaCLI when installed; otherwise keep DidaCLI backend
-	// ready to display diagnostic guidance, unless explicitly asked for mock.
-	probeBin := bin
-	if probeBin == "" {
-		probeBin = "dida"
+	if didaConfigDir == "" {
+		didaConfigDir = settings.DidaConfigDir
 	}
-	if _, err := exec.LookPath(probeBin); err == nil {
-		return didacli.New(bin)
-	}
-	return didacli.New(bin)
+	return didacli.NewWithOptions(bin, didaConfigDir)
 }

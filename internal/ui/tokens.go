@@ -13,9 +13,10 @@ const (
 	lightWindowChrome = "#f3f4f6"
 	darkWindowChrome  = "#161618"
 
-	sidebarWidth = float32(216)
-	detailWidth  = float32(340)
-	narrowBreak  = float32(980)
+	sidebarWidth          = float32(216)
+	detailWidth           = float32(340)
+	defaultSplitListWidth = float32(580)
+	narrowBreak           = float32(980)
 
 	radiusSM = float32(6)
 	radiusMD = float32(8)
