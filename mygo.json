@@ -16,5 +16,10 @@
     ],
     "command": "didadesk",
     "comment": "Minimal native desktop task companion powered by DidaCLI"
+  },
+  "updates": {
+    "deltas": 0,
+    "publicKey": "S1doFPpnVWYFAJEq8+8sIVXti2fzE/VDQzYTZTHdhlA=",
+    "github": "DeliciousBuding/didadesk"
   }
 }

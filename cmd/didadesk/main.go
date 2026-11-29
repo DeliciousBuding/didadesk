@@ -15,9 +15,8 @@ import (
 	"github.com/DeliciousBuding/didadesk/internal/core"
 	"github.com/DeliciousBuding/didadesk/internal/domain"
 	"github.com/DeliciousBuding/didadesk/internal/ui"
+	"github.com/DeliciousBuding/didadesk/internal/version"
 )
-
-const appVersion = "0.1.0-alpha.1"
 
 func main() {
 	runtime.GOMAXPROCS(min(runtime.NumCPU(), 4))
@@ -49,7 +48,7 @@ func main() {
 	_ = flags.Parse(os.Args[1:])
 
 	if showVersion {
-		fmt.Printf("DidaDesk %s\n", appVersion)
+		fmt.Printf("DidaDesk %s\n", version.Version)
 		return
 	}
 	if useMock && useDidaCLI {

@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   hygiene:
-    name: Public Hygiene & Brand Assets
+    name: Public Hygiene, Links & Brand Assets
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -37,6 +37,9 @@ jobs:
 
       - name: Check public source hygiene
         run: python3 scripts/check_public.py --tracked
+
+      - name: Verify version, changelog, and local links
+        run: python3 scripts/check_repository.py
 
       - name: Verify generated brand assets
         run: python3 scripts/generate_brand.py --check
@@ -60,12 +63,12 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Run unit, property, and headless UI tests
+      - name: Run unit, property, guard, and headless UI tests
         run: go test -count=1 ./...
 
       - name: Run race detector (Unix)
         if: runner.os != 'Windows'
-        run: go test -race -count=1 ./internal/domain/... ./internal/backend/... ./internal/core/... ./cmd/didadesk/...
+        run: go test -race -count=1 ./internal/domain/... ./internal/backend/... ./internal/core/... ./internal/updates/... ./internal/version/... ./cmd/didadesk/...
 
       - name: Verify E2E automation build tag
         run: go build -tags e2e ./cmd/didadesk

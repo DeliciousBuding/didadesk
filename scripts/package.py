@@ -1,4 +1,4 @@
-"""Package built DidaDesk artifacts with CycloneDX SBOM and SHA256SUMS."""
+"""Package built DidaDesk artifacts with signed update manifests, CycloneDX SBOM, and SHA256SUMS."""
 import argparse
 import hashlib
 import json
@@ -11,6 +11,8 @@ import zipfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--platform", required=True, help="GOOS/GOARCH, e.g. windows/amd64")
+    parser.add_argument("--require-signed-updates", action="store_true",
+                        help="fail if update-<os>-<arch>.json and its archive are missing")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parents[1]
@@ -74,18 +76,33 @@ def main():
         for image in build.glob(f"{slug}-{version}-{architecture}.dmg"):
             shutil.copy2(image, dist / image.name)
     else:
-        debian_version = version.replace("-", "~", 1)
-        linux_packaged = 0
-        for pattern in [
-            f"{slug}_{debian_version}_{architecture}.deb",
-            f"{slug}-{version}-linux-{architecture}.tar.gz",
-            f"{slug}-{version}-*.rpm",
+        tilde_version = version.replace("-", "~", 1)
+        rpm_arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(architecture, architecture)
+        required_linux = [
+            (f"{slug}_{tilde_version}_{architecture}.deb", f"{prefix}.deb"),
+            (f"{slug}-{tilde_version}-*.{rpm_arch}.rpm", f"{prefix}.rpm"),
+            (f"{slug}-{version}-linux-{architecture}.tar.gz", f"{slug}-{version}-linux-{architecture}.tar.gz"),
+        ]
+        for pattern, target_name in required_linux:
+            matches = sorted(build.glob(pattern))
+            if len(matches) != 1:
+                raise SystemExit(f"Expected exactly 1 Linux artifact matching {pattern} in {build}, found {len(matches)}")
+            shutil.copy2(matches[0], dist / target_name)
+
+    # Copy signed MyGo updater manifest + archive (and deltas if present) when produced.
+    manifest_name = f"update-{operating_system}-{architecture}.json"
+    manifest_path = build / manifest_name
+    if manifest_path.is_file():
+        shutil.copy2(manifest_path, dist / manifest_name)
+        for update_archive in [
+            *build.glob(f"{slug}-{version}-{operating_system}-{architecture}.tar.gz"),
+            *build.glob(f"{slug}-*-to-{version}-{operating_system}-{architecture}.delta"),
         ]:
-            for path in build.glob(pattern):
-                shutil.copy2(path, dist / path.name)
-                linux_packaged += 1
-        if linux_packaged == 0:
-            raise SystemExit(f"No distributable Linux package or archive found in {build}")
+            target = dist / update_archive.name
+            if not target.exists():
+                shutil.copy2(update_archive, target)
+    elif args.require_signed_updates:
+        raise SystemExit(f"Signed updates required but missing {manifest_path}")
 
     # Generate CycloneDX 1.5 Go module SBOM.
     modules = []
@@ -108,13 +125,12 @@ def main():
     }
     (dist / f"{prefix}.sbom.json").write_text(json.dumps(sbom, indent=2) + "\n", encoding="utf-8")
 
-    checksum_name = f"SHA256SUMS-{operating_system}-{architecture}.txt"
-    files = sorted(p for p in dist.iterdir() if p.is_file() and p.name != checksum_name)
-    (dist / checksum_name).write_text(
+    files = sorted(p for p in dist.iterdir() if p.is_file() and p.name != "SHA256SUMS")
+    (dist / "SHA256SUMS").write_text(
         "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in files),
         encoding="utf-8",
     )
-    print(f"Packaged {prefix} ({len(files)} files + {checksum_name})")
+    print(f"Packaged {prefix} ({len(files)} files + SHA256SUMS)")
 
 
 if __name__ == "__main__":

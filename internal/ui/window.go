@@ -42,6 +42,7 @@ func Open(svc core.AppService, opts OpenOptions) error {
 	if dataDir := svc.DataDir(); dataDir != "" {
 		mygo.App.SetPath(mygo.PathUserData, dataDir)
 	}
+	configureUpdates()
 	mygo.Theme.SetSource(mygo.ThemeSource(model.appearance))
 
 	title := opts.Title
@@ -196,6 +197,7 @@ func Open(svc core.AppService, opts OpenOptions) error {
 				{Label: "全局速记浮窗", Accelerator: registeredHotkey, Click: func(*mygo.MenuItem, *mygo.Window) { showLauncher() }},
 				{Label: "同步刷新", Click: func(*mygo.MenuItem, *mygo.Window) { model.refreshNow() }},
 				mygo.Separator(),
+				updatesMenuItem(),
 				{Label: "退出 DidaDesk", Click: func(*mygo.MenuItem, *mygo.Window) { quitApp() }},
 			})
 			var trayErr error
@@ -263,6 +265,7 @@ func Open(svc core.AppService, opts OpenOptions) error {
 				window.Invalidate()
 				showMain()
 			}},
+			updatesMenuItem(),
 			mygo.Separator(),
 			{Label: "退出 DidaDesk", Accelerator: "CmdOrCtrl+Q", Click: func(*mygo.MenuItem, *mygo.Window) { quitApp() }},
 		}

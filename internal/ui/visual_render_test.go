@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"image/jpeg"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -156,5 +157,28 @@ func TestVisualRenderHierarchyAndSnapshots(t *testing.T) {
 	}
 	if err := lf.Close(); err != nil {
 		t.Fatalf("close %s: %v", launcherDst, err)
+	}
+
+	// Render 1600x1000 (<300 KB) MyGo Showcase JPEG (dark, synthetic data only).
+	showcaseModel := syntheticVisualModel(t, true)
+	showcaseImg, err := render.Still(render.Composition{
+		Width: 1600, Height: 1000, Scale: 1.25, Frames: 2, FPS: 60,
+		Dark: true, Locale: "zh-Hans",
+		View: func(c *mygoui.Context, _ render.Frame) { showcaseModel.View(c) },
+	}, 1, render.Options{Renderer: render.Auto})
+	if err != nil {
+		t.Fatalf("render didadesk-showcase.jpg: %v", err)
+	}
+	showcaseDst := filepath.Join(outDir, "didadesk-showcase.jpg")
+	sf, err := os.Create(showcaseDst)
+	if err != nil {
+		t.Fatalf("create %s: %v", showcaseDst, err)
+	}
+	if err := jpeg.Encode(sf, showcaseImg, &jpeg.Options{Quality: 88}); err != nil {
+		_ = sf.Close()
+		t.Fatalf("encode %s: %v", showcaseDst, err)
+	}
+	if err := sf.Close(); err != nil {
+		t.Fatalf("close %s: %v", showcaseDst, err)
 	}
 }

@@ -213,6 +213,11 @@ func (m *Model) settingsDialog(c *mygoui.Context) {
 
 			mygoui.Divider(c)
 
+			// Signed updates & version section.
+			m.updatesSection(c, p)
+
+			mygoui.Divider(c)
+
 			// Keyboard shortcuts cheat sheet.
 			mygoui.Column(c).Gap(8).Children(func() {
 				mygoui.Row(c).Gap(6).AlignItems(mygoui.Center).Children(func() {

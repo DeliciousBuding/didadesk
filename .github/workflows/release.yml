@@ -3,83 +3,172 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing version tag (workflow must be dispatched from that tag ref)
+        required: true
+        type: string
 
 permissions:
-  contents: write
-  id-token: write
-  attestations: write
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
 
 jobs:
-  draft-release:
-    name: Create Draft Release
+  prepare:
+    name: Prepare & Validate Tag
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      sha: ${{ steps.resolve.outputs.sha }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
 
-      - name: Verify tag matches mygo.json version
+      - name: Resolve and bind tag to workflow OIDC ref/sha
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+          WORKFLOW_REF: ${{ github.ref }}
+          WORKFLOW_SHA: ${{ github.sha }}
         run: |
-          tag_ver="${GITHUB_REF_NAME#v}"
-          cfg_ver="$(python3 -c 'import json; print(json.load(open("mygo.json"))["version"])')"
-          if [ "$tag_ver" != "$cfg_ver" ]; then
-            echo "Tag $tag_ver does not match mygo.json version $cfg_ver"
+          tag="${INPUT_TAG:-$REF_NAME}"
+          if [ "$WORKFLOW_REF" != "refs/tags/$tag" ]; then
+            echo "Release workflow must run directly from refs/tags/$tag (got $WORKFLOW_REF) so SLSA provenance binds to the exact tag commit."
             exit 1
           fi
-
-      - name: Ensure draft release exists
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
-            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
-              --draft --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+          sha=$(git rev-parse --verify "refs/tags/$tag^{commit}")
+          if [ "$sha" != "$WORKFLOW_SHA" ]; then
+            echo "Tag $tag commit ($sha) does not match workflow SHA ($WORKFLOW_SHA)."
+            exit 1
           fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
 
-  build:
-    needs: draft-release
-    name: Build (${{ matrix.name }})
+      - name: Check public hygiene, brand assets, and version alignment
+        env:
+          RELEASE_TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          python3 scripts/check_public.py --tracked
+          python3 scripts/generate_brand.py --check
+          python3 scripts/check_repository.py --tag "$RELEASE_TAG"
+
+  package:
+    needs: prepare
+    name: Package (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { name: macOS, os: macos-latest, platform: "darwin/arm64", extra: "--skip-dmg" }
-          - { name: Windows, os: windows-latest, platform: "windows/amd64", extra: "--skip-installer" }
-          - { name: Linux, os: ubuntu-latest, platform: "linux/amd64", extra: "" }
+          - { os: windows-latest, target: windows/amd64, artifact: windows-amd64 }
+          - { os: windows-11-arm, target: windows/arm64, artifact: windows-arm64 }
+          - { os: macos-15, target: darwin/arm64, artifact: darwin-arm64 }
+          - { os: macos-15-intel, target: darwin/amd64, artifact: darwin-amd64 }
+          - { os: ubuntu-latest, target: linux/amd64, artifact: linux-amd64 }
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
 
       - name: Setup Go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
           go-version-file: go.mod
 
-      - name: Check public hygiene and brand assets
+      - name: Setup Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v5
+        with:
+          python-version: '3.12'
+
+      - name: Run tests and vet
         run: |
-          python3 scripts/check_public.py --tracked
-          python3 scripts/generate_brand.py --check
+          go vet ./...
+          go test -count=1 ./...
 
       - name: Build native package
         env:
-          GH_TOKEN: ${{ github.token }}
           MYGO_UPDATER_PRIVATE_KEY: ${{ secrets.MYGO_UPDATER_PRIVATE_KEY }}
-        run: python3 scripts/build.py --platform "${{ matrix.platform }}" ${{ matrix.extra }}
+        run: python scripts/build.py --platform ${{ matrix.target }} --require-signed-updates
 
-      - name: Verify native package
-        run: python3 scripts/check_native_package.py --platform "${{ matrix.platform }}"
+      - name: Verify native package binary
+        run: python scripts/check_native_package.py --platform ${{ matrix.target }}
 
-      - name: Package portable archive, SBOM, and SHA256SUMS
-        run: python3 scripts/package.py --platform "${{ matrix.platform }}"
+      - name: Package archives, signed update manifest, SBOM, and SHA256SUMS
+        run: python scripts/package.py --platform ${{ matrix.target }} --require-signed-updates
 
-      - name: Upload artifacts to draft release
+      - name: Verify packaged artifacts and Ed25519 update signature
+        run: python scripts/check_artifacts.py --platform ${{ matrix.target }} --require-signed-updates ${{ runner.os == 'Windows' && '--require-installer' || '' }}
+
+      - name: Upload platform artifact bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v4
+        with:
+          name: didadesk-${{ matrix.artifact }}
+          path: dist/
+          retention-days: 14
+
+  draft:
+    needs: [prepare, package]
+    name: Assemble, Attest & Publish Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prepare.outputs.sha }}
+          fetch-depth: 0
+
+      - name: Setup Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+
+      - name: Download platform artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v4
+        with:
+          pattern: didadesk-*
+          path: release-artifacts
+
+      - name: Assemble unified release and verify merged SHA256SUMS + Ed25519 manifests
+        run: python3 scripts/assemble_release.py release-artifacts release --require-signed-updates --require-windows-installer
+
+      - name: Attest SLSA build provenance for all release assets
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: 'release/*'
+
+      - name: Create draft release, upload all assets, then publish
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          RELEASE_VER: ${{ needs.prepare.outputs.version }}
         run: |
-          python3 -c '
-          import glob, subprocess, os
-          files = sorted(f for f in glob.glob("dist/*/*") if os.path.isfile(f))
-          if not files:
-              raise SystemExit("No packaged files found in dist/")
-          subprocess.run(["gh", "release", "upload", os.environ["GITHUB_REF_NAME"], *files, "--clobber"], check=True)
-          '
+          pre_flag=""
+          case "$RELEASE_TAG" in
+            *-*) pre_flag="--prerelease" ;;
+          esac
+          if gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq '.isDraft' 2>/dev/null | grep -qx 'false'; then
+            echo "Release $RELEASE_TAG is already published; refusing to mutate a published release."
+            exit 1
+          fi
+          if ! gh release view "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY"               --draft --verify-tag $pre_flag --title "DidaDesk $RELEASE_VER" --generate-notes
+          fi
+          gh release upload "$RELEASE_TAG" release/* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release edit "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --draft=false
