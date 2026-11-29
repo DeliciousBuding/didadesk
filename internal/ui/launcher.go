@@ -123,8 +123,12 @@ func (q *QuickCaptureView) syncMetadataFromService() {
 	snap := q.svc.Snapshot()
 	q.inboxID = snap.InboxID
 	q.projects = append([]domain.Project(nil), snap.Projects...)
-	labels := []string{"收件箱"}
-	seen := map[string]bool{"收件箱": true}
+	var labels []string
+	seen := make(map[string]bool)
+	if snap.InboxID != "" {
+		labels = append(labels, "收件箱")
+		seen["收件箱"] = true
+	}
 	for _, p := range snap.Projects {
 		if p.Closed || p.Inbox || p.ID == snap.InboxID {
 			continue
@@ -136,14 +140,18 @@ func (q *QuickCaptureView) syncMetadataFromService() {
 		seen[name] = true
 		labels = append(labels, name)
 	}
+	if len(labels) == 0 {
+		labels = []string{"暂无可用清单"}
+		seen["暂无可用清单"] = true
+	}
 	q.projectLabels = labels
 	if q.projectLabel == "" || !seen[q.projectLabel] {
-		q.projectLabel = "收件箱"
+		q.projectLabel = labels[0]
 	}
 }
 
 func (q *QuickCaptureView) projectIDForLabel(label string) string {
-	if label == "" || label == "收件箱" {
+	if q.inboxID != "" && (label == "" || label == "收件箱") {
 		return q.inboxID
 	}
 	for _, p := range q.projects {
@@ -151,7 +159,10 @@ func (q *QuickCaptureView) projectIDForLabel(label string) string {
 			return p.ID
 		}
 	}
-	return q.inboxID
+	if q.inboxID != "" {
+		return q.inboxID
+	}
+	return ""
 }
 
 func (q *QuickCaptureView) dismiss() {
@@ -183,6 +194,11 @@ func (q *QuickCaptureView) submit() {
 		return
 	}
 	projID := q.projectIDForLabel(q.projectLabel)
+	if strings.TrimSpace(projID) == "" {
+		q.isError = true
+		q.feedback = "未识别到收件箱标识，请先选择具体清单或同步后重试"
+		return
+	}
 	req := domain.CreateTaskRequest{
 		ProjectID: projID,
 		Title:     title,
@@ -296,15 +312,19 @@ func (q *QuickCaptureView) View(c *mygoui.Context) {
 
 			// Controls row: Today/Inbox switch + priority chips + target list picker + Create CTA.
 			mygoui.Row(c).Padding(12, 18).Gap(10).AlignItems(mygoui.Center).Children(func() {
-				// Today vs Inbox mode toggle.
+				// Today vs Inbox/Unscheduled mode toggle.
 				modeIdx := 0
 				if !q.todayMode {
 					modeIdx = 1
 				}
-				if mygoui.Segmented(c.Key("launcher-target-mode"), &modeIdx, "今日", "收件箱").
+				secondModeLabel := "收件箱"
+				if q.inboxID == "" {
+					secondModeLabel = "无日期"
+				}
+				if mygoui.Segmented(c.Key("launcher-target-mode"), &modeIdx, "今日", secondModeLabel).
 					Height(28).Label("速记时间模式").Disabled(q.busy).Changed() {
 					q.todayMode = modeIdx == 0
-					if !q.todayMode {
+					if !q.todayMode && q.inboxID != "" {
 						q.projectLabel = "收件箱"
 					}
 				}
@@ -343,22 +363,23 @@ func (q *QuickCaptureView) View(c *mygoui.Context) {
 				// Target project list quick selector.
 				options := q.projectLabels
 				if len(options) == 0 {
-					options = []string{"收件箱"}
+					options = []string{"暂无可用清单"}
 				}
+				hasValidTarget := strings.TrimSpace(q.projectIDForLabel(q.projectLabel)) != ""
 				mygoui.Select(c.Key("launcher-project"), &q.projectLabel, options).
-					Width(124).Height(28).Label("目标清单").Disabled(q.busy)
+					Width(124).Height(28).Label("目标清单").Disabled(q.busy || !hasValidTarget)
 
 				mygoui.Spacer(c)
 
 				mygoui.PrimaryButton(c.Key("launcher-submit"), "创建").Height(28).Padding(0, 14).
-					Disabled(q.busy || strings.TrimSpace(q.title) == "").
+					Disabled(q.busy || !hasValidTarget || strings.TrimSpace(q.title) == "").
 					OnClick(func() { q.submit() })
 			})
 
 			// Live target preview strip so the 210 DIP launcher card feels balanced and transparent.
 			targetList := q.projectLabel
 			if targetList == "" {
-				targetList = "收件箱"
+				targetList = "暂无可用清单"
 			}
 			scheduleSummary := "今日截止（全天）"
 			if !q.todayMode {

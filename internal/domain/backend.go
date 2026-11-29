@@ -32,6 +32,55 @@ type SyncResult struct {
 	SyncedAt   time.Time
 }
 
+// NormalizeSyncInbox resolves a reliable InboxID for r without ever guessing
+// an ordinary named project as the inbox or carrying unverified IDs across accounts.
+// Priority:
+//  1. Explicit r.InboxID.
+//  2. A unique project in r.Projects explicitly marked Inbox: true.
+//
+// Conflicting multiple Inbox: true markers leave InboxID empty (fail-closed).
+func NormalizeSyncInbox(r *SyncResult) {
+	if r == nil {
+		return
+	}
+	r.InboxID = strings.TrimSpace(r.InboxID)
+	if r.InboxID == "" {
+		var flaggedID string
+		flaggedCount := 0
+		for _, p := range r.Projects {
+			if p.Inbox && strings.TrimSpace(p.ID) != "" {
+				flaggedID = strings.TrimSpace(p.ID)
+				flaggedCount++
+			}
+		}
+		if flaggedCount == 1 {
+			r.InboxID = flaggedID
+		}
+	}
+
+	names := make(map[string]string, len(r.Projects))
+	foundInbox := false
+	for i := range r.Projects {
+		p := &r.Projects[i]
+		p.ID = strings.TrimSpace(p.ID)
+		names[p.ID] = p.Name
+		p.Inbox = r.InboxID != "" && p.ID == r.InboxID
+		if p.Inbox {
+			foundInbox = true
+		}
+	}
+	if r.InboxID != "" && !foundInbox {
+		names[r.InboxID] = "收件箱"
+		r.Projects = append(r.Projects, Project{ID: r.InboxID, Name: "收件箱", Inbox: true})
+	}
+	for i := range r.Tasks {
+		t := &r.Tasks[i]
+		if t.ProjectName == "" {
+			t.ProjectName = names[t.ProjectID]
+		}
+	}
+}
+
 // FilterQuery describes client-side task projection rules.
 type FilterQuery struct {
 	View         NavView
@@ -72,7 +121,7 @@ func FilterTasks(tasks []Task, q FilterQuery) []Task {
 				continue
 			}
 		case ViewInbox:
-			if q.InboxID != "" && t.ProjectID != q.InboxID {
+			if q.InboxID == "" || t.ProjectID != q.InboxID {
 				continue
 			}
 		case ViewUpcoming:
@@ -81,7 +130,7 @@ func FilterTasks(tasks []Task, q FilterQuery) []Task {
 				continue
 			}
 		case ViewProject:
-			if q.ProjectID != "" && t.ProjectID != q.ProjectID {
+			if q.ProjectID == "" || t.ProjectID != q.ProjectID {
 				continue
 			}
 		case ViewAll:

@@ -528,3 +528,115 @@ func TestCachePartitionedByAccountKeyAndSplitWidthPreservesPrivacy(t *testing.T)
 		t.Fatalf("SaveSplitWidth clobbered privacy setting: %+v", svcA.Settings())
 	}
 }
+
+type rotatingSyncBackend struct {
+	domain.Backend
+	results []domain.SyncResult
+	idx     int
+}
+
+func (r *rotatingSyncBackend) SyncAll(context.Context) (domain.SyncResult, error) {
+	res := r.results[min(r.idx, len(r.results)-1)]
+	r.idx++
+	return res, nil
+}
+
+func TestSyncDoesNotCarryOverPreviousInboxAcrossUnverifiedSyncsAndRespectsOldCache(t *testing.T) {
+	ctx := t.Context()
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Account A syncs with InboxID="in-acctA"; later sync (e.g. after switching to Account B)
+	// omits InboxID -> must NOT leak Account A's InboxID into Account B's snapshot.
+	rb := &rotatingSyncBackend{
+		Backend: mock.New(clock),
+		results: []domain.SyncResult{
+			{
+				InboxID:    "in-acctA",
+				Checkpoint: 1,
+				Projects:   []domain.Project{{ID: "proj-a", Name: "A项目"}},
+				Tasks:      []domain.Task{{ID: "t-a", ProjectID: "in-acctA", Title: "A收件箱任务"}},
+				SyncedAt:   clock,
+			},
+			{
+				InboxID:    "", // Account B sync omitted InboxID
+				Checkpoint: 2,
+				Projects:   []domain.Project{{ID: "proj-b", Name: "B工作"}},
+				Tasks:      []domain.Task{{ID: "t-b", ProjectID: "proj-b", Title: "B工作任务"}},
+				SyncedAt:   clock.Add(time.Minute),
+			},
+		},
+	}
+	svc, err := NewService(rb, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Refresh(ctx); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := svc.Refresh(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.InboxID != "" {
+		t.Fatalf("stale previous InboxID leaked into subsequent sync without InboxID: got %q", snap.InboxID)
+	}
+	inboxTasks := domain.FilterTasks(snap.Tasks, domain.FilterQuery{View: domain.ViewInbox, InboxID: snap.InboxID, Now: clock})
+	_, inboxCount, _, allCount, perProj := domain.ViewCounts(snap.Tasks, snap.InboxID, 7, clock)
+	if len(inboxTasks) != 0 || inboxCount != 0 || allCount != 1 || perProj["proj-b"] != 1 {
+		t.Fatalf("unexpected counts/tasks after missing InboxID: tasks=%v inboxCount=%d all=%d perProj=%v", inboxTasks, inboxCount, allCount, perProj)
+	}
+
+	// 2. Old cache.json with empty InboxID and ordinary named project -> stays empty (does not leak all projects).
+	oldStore, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := oldStore.saveCache("mock", domain.SyncResult{
+		InboxID:    "",
+		Checkpoint: 5,
+		Projects:   []domain.Project{{ID: "proj-work", Name: "工作"}},
+		Tasks:      []domain.Task{{ID: "t-work", ProjectID: "proj-work", Title: "旧缓存工作任务"}},
+		SyncedAt:   clock,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oldSvc, err := NewService(mock.New(clock), oldStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldSnap := oldSvc.Snapshot()
+	if oldSnap.InboxID != "" {
+		t.Fatalf("expected empty InboxID for old cache without inbox, got %q", oldSnap.InboxID)
+	}
+	if got := domain.FilterTasks(oldSnap.Tasks, domain.FilterQuery{View: domain.ViewInbox, InboxID: oldSnap.InboxID, Now: clock}); len(got) != 0 {
+		t.Fatalf("old cache leaked tasks into ViewInbox: %+v", got)
+	}
+	if all := domain.FilterTasks(oldSnap.Tasks, domain.FilterQuery{View: domain.ViewAll, InboxID: oldSnap.InboxID, Now: clock}); len(all) != 1 {
+		t.Fatalf("old cache lost ViewAll tasks: %+v", all)
+	}
+
+	// 3. Old cache.json with empty InboxID but unique Project.Inbox=true -> recovers InboxID on startup.
+	flaggedStore, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := flaggedStore.saveCache("mock", domain.SyncResult{
+		InboxID:    "",
+		Checkpoint: 6,
+		Projects:   []domain.Project{{ID: "in-legacy", Name: "收件箱", Inbox: true}, {ID: "proj-work", Name: "工作"}},
+		Tasks:      []domain.Task{{ID: "t-in", ProjectID: "in-legacy", Title: "旧缓存收件箱任务"}, {ID: "t-work", ProjectID: "proj-work", Title: "旧缓存工作任务"}},
+		SyncedAt:   clock,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	flaggedSvc, err := NewService(mock.New(clock), flaggedStore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flaggedSvc.Snapshot().InboxID != "in-legacy" {
+		t.Fatalf("expected flagged inbox recovered from old cache, got %q", flaggedSvc.Snapshot().InboxID)
+	}
+}

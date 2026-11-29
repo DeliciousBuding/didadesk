@@ -56,6 +56,9 @@ func (b *Backend) mutate(ctx context.Context, args []string) (mutation, error) {
 }
 
 func (b *Backend) CreateTask(ctx context.Context, r domain.CreateTaskRequest) (domain.Task, error) {
+	if strings.TrimSpace(r.ProjectID) == "" {
+		return domain.Task{}, safe("缺少目标清单 ID（未识别收件箱时请先选择具体清单或重新同步）")
+	}
 	a := flags{"task", "create", "--project", r.ProjectID, "--title", r.Title}
 	a.optional("--content", r.Content)
 	a.dates(r.StartDate, r.DueDate, r.TimeZone, r.AllDay)

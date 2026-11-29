@@ -161,6 +161,37 @@ func TestRejectsIncompleteSync(t *testing.T) {
 	}
 }
 
+func TestSyncWithoutInboxIDAndEmptyCreateGuard(t *testing.T) {
+	// Missing inboxId with ordinary named project: keeps InboxID empty and Project.Inbox false.
+	b := fixture(t, []string{"sync", "all"}, `{"projects":[{"id":"proj-work","name":"工作"}],"tasks":[{"id":"t1","projectId":"proj-work","title":"工作任务"}]}`)
+	r, err := b.SyncAll(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.InboxID != "" || len(r.Projects) != 1 || r.Projects[0].Inbox || r.Tasks[0].ProjectName != "工作" {
+		t.Fatalf("unexpected sync result without inboxId: %+v", r)
+	}
+
+	// Missing inboxId but explicit inbox:true on project -> reliably recovered.
+	b2 := fixture(t, []string{"sync", "all"}, `{"projects":[{"id":"in-flagged","name":"收件箱","inbox":true},{"id":"proj-work","name":"工作"}],"tasks":[{"id":"t2","projectId":"in-flagged","title":"收件箱任务"}]}`)
+	r2, err := b2.SyncAll(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r2.InboxID != "in-flagged" || !r2.Projects[0].Inbox || r2.Projects[1].Inbox {
+		t.Fatalf("expected flagged inbox recovered, got %+v", r2)
+	}
+
+	// CreateTask with empty ProjectID fails closed before spawning CLI.
+	noCalls := NewWithRunner("stub", func(context.Context, string, ...string) ([]byte, error) {
+		t.Fatal("CreateTask with empty ProjectID should not invoke CLI")
+		return nil, nil
+	})
+	if _, err := noCalls.CreateTask(t.Context(), domain.CreateTaskRequest{ProjectID: "", Title: "blocked"}); err == nil {
+		t.Fatal("expected CreateTask with empty ProjectID to fail closed")
+	}
+}
+
 func TestExecutableSelection(t *testing.T) {
 	t.Setenv("DIDA_BIN", "env-bin")
 	if New("").bin != "env-bin" || New("override").bin != "override" {
