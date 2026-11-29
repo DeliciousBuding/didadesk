@@ -154,7 +154,11 @@ func (m *Model) renderEmptyTasks(c *mygoui.Context) {
 	case domain.ViewToday:
 		emptyState(c, iconSparkle, "今日清空，保持专注", "在上方速记框输入任务回车，即可直接加入今日计划")
 	case domain.ViewInbox:
-		emptyState(c, iconInbox, "收件箱已清空", "随时记录灵感与临时事项，稍后再归类到清单")
+		if m.snapshot.InboxID == "" {
+			emptyState(c, iconInbox, "未识别到收件箱", "当前同步结果缺少收件箱标识，可刷新同步或切换到左侧具体清单")
+		} else {
+			emptyState(c, iconInbox, "收件箱已清空", "随时记录灵感与临时事项，稍后再归类到清单")
+		}
 	case domain.ViewUpcoming:
 		emptyState(c, iconUpcoming, "近期暂无待办", "接下来几天都很从容，可以提前规划重要事项")
 	default:

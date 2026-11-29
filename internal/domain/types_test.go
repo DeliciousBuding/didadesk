@@ -129,6 +129,60 @@ func TestFilterAndCounts(t *testing.T) {
 	if len(gotSearch) != 1 || gotSearch[0].ID != "inbox-note" {
 		t.Fatalf("unexpected search result: %+v", gotSearch)
 	}
+
+	// Missing InboxID must keep ViewInbox consistent with ViewCounts (0 tasks, never leak all projects).
+	_, missingInboxCount, _, missingAllCount, missingPerProj := ViewCounts(tasks, "", 7, now)
+	gotMissingInbox := FilterTasks(tasks, FilterQuery{View: ViewInbox, InboxID: "", Now: now})
+	if len(gotMissingInbox) != missingInboxCount || len(gotMissingInbox) != 0 {
+		t.Fatalf("missing InboxID leaked tasks into ViewInbox: FilterTasks=%d ViewCounts=%d", len(gotMissingInbox), missingInboxCount)
+	}
+	if missingAllCount != 5 || missingPerProj["dev"] != 2 || missingPerProj["life"] != 2 {
+		t.Fatalf("ViewAll/ViewProject counts broken when InboxID empty: all=%d perProj=%v", missingAllCount, missingPerProj)
+	}
+	gotEmptyProj := FilterTasks(tasks, FilterQuery{View: ViewProject, ProjectID: "", Now: now})
+	if len(gotEmptyProj) != 0 {
+		t.Fatalf("empty ProjectID leaked %d tasks into ViewProject", len(gotEmptyProj))
+	}
+}
+
+func TestNormalizeSyncInbox(t *testing.T) {
+	// 1. Missing InboxID + ordinary named project -> stays empty.
+	r1 := SyncResult{
+		Projects: []Project{{ID: "proj-work", Name: "工作"}},
+		Tasks:    []Task{{ID: "t1", ProjectID: "proj-work", Title: "普通任务"}},
+	}
+	NormalizeSyncInbox(&r1)
+	if r1.InboxID != "" || r1.Projects[0].Inbox || len(r1.Projects) != 1 || r1.Tasks[0].ProjectName != "工作" {
+		t.Fatalf("ordinary project misidentified as inbox: %+v", r1)
+	}
+
+	// 2. Missing InboxID + unique Project.Inbox=true -> reliably inferred.
+	r2 := SyncResult{
+		Projects: []Project{{ID: "in-flag", Name: "收件箱", Inbox: true}, {ID: "proj-work", Name: "工作"}},
+		Tasks:    []Task{{ID: "t1", ProjectID: "in-flag", Title: "收件箱任务"}},
+	}
+	NormalizeSyncInbox(&r2)
+	if r2.InboxID != "in-flag" || !r2.Projects[0].Inbox || r2.Projects[1].Inbox {
+		t.Fatalf("failed to infer flagged inbox project: %+v", r2)
+	}
+
+	// 3. Conflicting multiple Inbox:true projects without InboxID -> fail-closed (both cleared, InboxID stays empty).
+	r3 := SyncResult{
+		Projects: []Project{{ID: "proj-b", Name: "B", Inbox: true}, {ID: "proj-c", Name: "C", Inbox: true}},
+	}
+	NormalizeSyncInbox(&r3)
+	if r3.InboxID != "" || r3.Projects[0].Inbox || r3.Projects[1].Inbox {
+		t.Fatalf("conflicting Inbox:true flags were not cleared: %+v", r3)
+	}
+
+	// 4. Ordinary project named "收件箱" without Inbox:true and without InboxID -> never hijacked as system inbox.
+	r4 := SyncResult{
+		Projects: []Project{{ID: "proj-named-inbox", Name: "收件箱"}},
+	}
+	NormalizeSyncInbox(&r4)
+	if r4.InboxID != "" || r4.Projects[0].Inbox {
+		t.Fatalf("named project hijacked as inbox: %+v", r4)
+	}
 }
 
 func TestRedactSecrets(t *testing.T) {

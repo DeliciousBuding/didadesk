@@ -318,7 +318,7 @@ func (m *Model) findTaskByID(id string) (domain.Task, bool) {
 }
 
 func (m *Model) projectNameByID(id string) string {
-	if id == "" || id == m.snapshot.InboxID {
+	if id == "" || (m.snapshot.InboxID != "" && id == m.snapshot.InboxID) {
 		return "收件箱"
 	}
 	for _, p := range m.snapshot.Projects {
@@ -330,7 +330,7 @@ func (m *Model) projectNameByID(id string) string {
 }
 
 func (m *Model) projectIDByLabel(label string) string {
-	if label == "收件箱" {
+	if m.snapshot.InboxID != "" && label == "收件箱" {
 		return m.snapshot.InboxID
 	}
 	for _, p := range m.snapshot.Projects {
@@ -338,12 +338,19 @@ func (m *Model) projectIDByLabel(label string) string {
 			return p.ID
 		}
 	}
-	return m.snapshot.InboxID
+	if m.snapshot.InboxID != "" {
+		return m.snapshot.InboxID
+	}
+	return ""
 }
 
 func (m *Model) projectOptionLabels() []string {
-	labels := []string{"收件箱"}
-	seen := map[string]bool{"收件箱": true}
+	var labels []string
+	seen := make(map[string]bool)
+	if m.snapshot.InboxID != "" {
+		labels = append(labels, "收件箱")
+		seen["收件箱"] = true
+	}
 	for _, p := range m.snapshot.Projects {
 		if p.Closed || p.Inbox || p.ID == m.snapshot.InboxID {
 			continue
@@ -577,6 +584,10 @@ func (m *Model) submitQuickCapture(rawTitle string) {
 	if m.activeView == domain.ViewProject && m.activeProjectID != "" {
 		projectID = m.activeProjectID
 	}
+	if strings.TrimSpace(projectID) == "" {
+		m.setError(fmt.Errorf("未识别到收件箱标识，请先刷新同步或切换到具体清单后再创建"))
+		return
+	}
 	req := domain.CreateTaskRequest{
 		ProjectID: projectID,
 		Title:     title,
@@ -633,6 +644,10 @@ func (m *Model) saveCurrentDraft() {
 	due := strings.TrimSpace(m.draftDueDate)
 	allDay := m.draftAllDay
 	targetProjID := m.projectIDByLabel(m.draftProjectLabel)
+	if m.draftProjectLabel != m.projectNameByID(task.ProjectID) && strings.TrimSpace(targetProjID) == "" {
+		m.setError(fmt.Errorf("目标清单不可用，请重新选择清单或刷新同步"))
+		return
+	}
 
 	cleanedTags := make([]string, 0, len(m.draftTags))
 	for _, tag := range m.draftTags {

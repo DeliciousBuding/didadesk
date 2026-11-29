@@ -204,20 +204,9 @@ func (b *Backend) SyncAll(ctx context.Context) (domain.SyncResult, error) {
 	}
 	r.Checkpoint = *e.Meta.Checkpoint
 	r.SyncedAt = time.Now()
-	names := make(map[string]string, len(r.Projects))
-	for i, p := range r.Projects {
-		names[p.ID] = p.Name
-		r.Projects[i].Inbox = p.ID != "" && p.ID == r.InboxID
-	}
-	if _, ok := names[r.InboxID]; !ok && r.InboxID != "" {
-		names[r.InboxID] = "收件箱"
-		r.Projects = append(r.Projects, domain.Project{ID: r.InboxID, Name: "收件箱", Inbox: true})
-	}
+	domain.NormalizeSyncInbox(&r)
 	for i := range r.Tasks {
 		t := &r.Tasks[i]
-		if t.ProjectName == "" {
-			t.ProjectName = names[t.ProjectID]
-		}
 		fillUnix(t.StartDate, &t.StartUnix)
 		fillUnix(t.DueDate, &t.DueUnix)
 		fillUnix(t.CreatedTime, &t.CreatedUnix)

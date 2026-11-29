@@ -95,6 +95,7 @@ func NewServiceWithOptions(b domain.Backend, store *Store, opts ServiceOptions) 
 		return nil, err
 	}
 	if r, ok := cache[s.cacheKey()]; ok {
+		domain.NormalizeSyncInbox(&r)
 		s.setSync(r)
 		s.snap.Offline = true
 	}
@@ -251,6 +252,7 @@ func (s *Service) syncLocked(ctx context.Context) error {
 		// Publish owned, immutable slices even if a backend reuses its buffers.
 		r.Projects = slices.Clone(r.Projects)
 		r.Tasks = cloneTasks(r.Tasks)
+		domain.NormalizeSyncInbox(&r)
 		if !s.snap.CacheDisabled {
 			diskErr = s.store.saveCache(s.cacheKey(), r)
 		}
