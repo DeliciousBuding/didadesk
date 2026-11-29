@@ -1,0 +1,19 @@
+{
+  "name": "DidaDesk",
+  "slug": "didadesk",
+  "identifier": "io.github.deliciousbuding.didadesk",
+  "version": "0.1.0-alpha.1",
+  "publisher": "DidaDesk contributors",
+  "license": "MIT",
+  "main": "./cmd/didadesk",
+  "out": "build",
+  "linux": {
+    "webview": false,
+    "categories": [
+      "Office",
+      "Utility"
+    ],
+    "command": "didadesk",
+    "comment": "Minimal native desktop task companion powered by DidaCLI"
+  }
+}

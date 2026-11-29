@@ -1,0 +1,40 @@
+# Build outputs
+/bin/
+/build/
+/dist/
+/artifacts/
+*.exe
+*.dll
+*.dylib
+*.so
+*.app
+
+# Private local state, logs, credentials
+/.local/
+/.worktrees/
+/data/
+.env
+.env.*
+!.env.example
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.key
+*.pem
+*.p12
+*.pfx
+cookie.json
+official-mcp-token.json
+openapi-oauth.json
+openapi-client.json
+state.json
+settings.json
+instance.json
+.instance.lock
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+__pycache__/
+*.pyc

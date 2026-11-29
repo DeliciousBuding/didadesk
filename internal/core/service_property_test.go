@@ -1,0 +1,304 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/DeliciousBuding/didadesk/internal/backend/mock"
+	"github.com/DeliciousBuding/didadesk/internal/domain"
+)
+
+var clock = time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)
+var sentinel = strings.Repeat("synthetic", 3)
+
+func diagnostic() error {
+	return fmt.Errorf("sync failed Bearer %s dp_%s t=%s", sentinel, sentinel, sentinel)
+}
+
+type faulty struct {
+	domain.Backend
+	failSync bool
+	occCalls int
+}
+
+func (b *faulty) SyncAll(ctx context.Context) (domain.SyncResult, error) {
+	if b.failSync {
+		return domain.SyncResult{}, diagnostic()
+	}
+	return b.Backend.SyncAll(ctx)
+}
+
+func (b *faulty) RescheduleTask(ctx context.Context, r domain.RescheduleRequest) (domain.RescheduleResult, error) {
+	b.occCalls++
+	return b.Backend.RescheduleTask(ctx, r)
+}
+
+func createService(t *testing.T, b domain.Backend) (*Store, *Service) {
+	t.Helper()
+	store, err := NewStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := NewService(b, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return store, s
+}
+
+func disk(t *testing.T, s *Service) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(s.DataDir(), "cache.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func serialized(t *testing.T, v any) []byte {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func get(t *testing.T, s domain.Snapshot, id string) domain.Task {
+	t.Helper()
+	for _, task := range s.Tasks {
+		if task.ID == id {
+			return task
+		}
+	}
+	t.Fatalf("task %s missing", id)
+	return domain.Task{}
+}
+
+// Each seed shuffles all transitions, including successful and rejected ones.
+// Reads intentionally mutate returned slices while the state machine writes.
+func TestServiceStateSequences(t *testing.T) {
+	for seed := int64(0); seed < 100; seed++ {
+		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
+			ctx := t.Context()
+			rng := rand.New(rand.NewSource(seed))
+			b := &faulty{Backend: mock.New(clock)}
+			store, s := createService(t, b)
+			_, err := s.Refresh(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			settings := s.Settings()
+			settings.Appearance = "dark"
+			settings.UpcomingDays = 1 + rng.Intn(20)
+			if err = s.SaveSettings(ctx, settings); err != nil {
+				t.Fatal(err)
+			}
+			missing, err := s.CreateTask(ctx, domain.CreateTaskRequest{ProjectID: "proj-life", Title: "缺少开始时间", RepeatFlag: "RRULE:FREQ=DAILY"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			stop, done := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(done)
+				for {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					snap := s.Snapshot()
+					if len(snap.Projects) > 0 {
+						snap.Projects[0].Name = "read-only copy"
+					}
+					for _, task := range snap.Tasks {
+						if len(task.Tags) > 0 {
+							task.Tags[0] = "copy"
+						}
+						if len(task.Items) > 0 {
+							task.Items[0].Title = "copy"
+						}
+						if len(task.ExDate) > 0 {
+							task.ExDate[0] = "copy"
+						}
+					}
+					runtime.Gosched()
+					time.Sleep(100 * time.Microsecond)
+				}
+			}()
+			defer func() { close(stop); <-done }()
+			for _, op := range rng.Perm(15) {
+				before := s.Snapshot()
+				var err error
+				switch op {
+				case 0:
+					_, err = s.Refresh(ctx)
+				case 1:
+					oldCache := disk(t, s)
+					b.failSync = true
+					_, err = s.Refresh(ctx)
+					b.failSync = false
+					offline := s.Snapshot()
+					if err == nil || !offline.Offline || offline.LastError == "" || strings.Contains(offline.LastError, sentinel) || strings.Contains(err.Error(), sentinel) || !reflect.DeepEqual(before.Tasks, offline.Tasks) || !bytes.Equal(oldCache, disk(t, s)) {
+						t.Fatal("failed sync lost data or exposed diagnostics", offline.LastError, err)
+					}
+					err = nil
+				case 2:
+					var created domain.Task
+					created, err = s.CreateTask(ctx, domain.CreateTaskRequest{ProjectID: "inbox-mock", Title: fmt.Sprintf("合成 %d", seed)})
+					if err == nil && get(t, s.Snapshot(), created.ID).Title != created.Title {
+						t.Fatal("create not synchronized")
+					}
+				case 3:
+					title := fmt.Sprintf("走查 %d", seed)
+					err = s.UpdateTask(ctx, domain.UpdateTaskRequest{TaskID: "mock-prototype", ProjectID: "proj-dev", Title: &title})
+					if err == nil && get(t, s.Snapshot(), "mock-prototype").Title != title {
+						t.Fatal("update lost")
+					}
+				case 4:
+					err = s.CompleteTask(ctx, "mock-reading", "proj-study")
+					if err == nil && get(t, s.Snapshot(), "mock-reading").Status != domain.StatusCompleted {
+						t.Fatal("complete lost")
+					}
+				case 5:
+					err = s.MoveTask(ctx, "mock-note", "inbox-mock", "proj-life")
+					if err == nil && get(t, s.Snapshot(), "mock-note").ProjectID != "proj-life" {
+						t.Fatal("move lost")
+					}
+				case 6:
+					err = s.DeleteTask(ctx, "mock-weekend", "proj-life")
+					if err == nil && get(t, s.Snapshot(), "mock-weekend").IsActive() {
+						t.Fatal("delete lost")
+					}
+				case 7, 8, 9:
+					series := get(t, before, "mock-daily")
+					start, _ := domain.ParseTime(series.StartDate)
+					preview := op == 8
+					scope := domain.ScopeSingleOccurrence
+					if op == 9 {
+						scope = domain.ScopeWholeSeries
+					}
+					r := domain.RescheduleRequest{TaskID: series.ID, ProjectID: series.ProjectID, Scope: scope, Occurrence: series.StartDate, NewStart: start.Add(2 * time.Hour).Format(time.RFC3339), NewDue: start.Add(3 * time.Hour).Format(time.RFC3339), DryRun: preview}
+					old := disk(t, s)
+					var out domain.RescheduleResult
+					out, err = s.RescheduleTask(ctx, r)
+					if preview {
+						if !reflect.DeepEqual(before, s.Snapshot()) || !bytes.Equal(old, disk(t, s)) {
+							t.Fatal("preview mutated state")
+						}
+					} else if err == nil {
+						if scope == domain.ScopeSingleOccurrence {
+							if get(t, s.Snapshot(), out.ExceptionTaskID).RepeatTaskID != series.ID {
+								t.Fatal("lost detached instance")
+							}
+						} else if get(t, s.Snapshot(), series.ID).StartUnix != start.Add(2*time.Hour).Unix() {
+							t.Fatal("series update lost")
+						}
+					}
+				case 10, 11, 12, 13:
+					id := []string{"mock-vocab", "mock-filter", missing.ID, "mock-release"}[op-10]
+					bad := get(t, before, id)
+					old := disk(t, s)
+					calls := b.occCalls
+					_, err = s.RescheduleTask(ctx, domain.RescheduleRequest{TaskID: id, ProjectID: bad.ProjectID, Scope: domain.ScopeSingleOccurrence, Occurrence: clock.Format(time.RFC3339), NewDue: clock.Add(time.Hour).Format(time.RFC3339), DryRun: rng.Intn(2) == 0})
+					if err == nil || b.occCalls != calls || !reflect.DeepEqual(before, s.Snapshot()) || !bytes.Equal(old, disk(t, s)) {
+						t.Fatal("core failed to reject unsupported cycle", id)
+					}
+					err = nil
+				case 14:
+					r := domain.RescheduleRequest{TaskID: "mock-note", ProjectID: get(t, before, "mock-note").ProjectID, Scope: domain.ScopeWholeSeries, NewDue: clock.Format(time.RFC3339), DryRun: true}
+					old := disk(t, s)
+					_, err = s.RescheduleTask(ctx, r)
+					if !reflect.DeepEqual(before, s.Snapshot()) || !bytes.Equal(old, disk(t, s)) {
+						t.Fatal("whole-series preview mutated state")
+					}
+				}
+				if err != nil {
+					t.Fatalf("operation %d: %v", op, err)
+				}
+				after := s.Snapshot()
+				if after.PendingWrites != 0 || after.Syncing {
+					t.Fatal("unfinished transition", op)
+				}
+				truth, err := b.SyncAll(ctx)
+				if err != nil || !reflect.DeepEqual(truth.Tasks, after.Tasks) || !reflect.DeepEqual(truth.Projects, after.Projects) {
+					t.Fatalf("operation %d diverged from backend", op)
+				}
+			}
+			restart, err := NewService(mock.New(clock), store)
+			if err != nil {
+				t.Fatal(err)
+			}
+			loaded, final := restart.Snapshot(), s.Snapshot()
+			if !bytes.Equal(serialized(t, loaded.Tasks), serialized(t, final.Tasks)) || !reflect.DeepEqual(loaded.Projects, final.Projects) || loaded.InboxID != final.InboxID || loaded.Checkpoint != final.Checkpoint || !loaded.SyncedAt.Equal(final.SyncedAt) || restart.Settings() != settings || loaded.PendingWrites != 0 {
+				t.Fatal("restart lost cached data/preferences")
+			}
+			if bytes.Contains(disk(t, s), []byte(sentinel)) {
+				t.Fatal("diagnostic persisted")
+			}
+		})
+	}
+}
+
+type blocking struct {
+	domain.Backend
+	entered, proceed chan struct{}
+	writes           atomic.Int32
+}
+
+func (b *blocking) CreateTask(ctx context.Context, r domain.CreateTaskRequest) (domain.Task, error) {
+	b.writes.Add(1)
+	close(b.entered)
+	select {
+	case <-ctx.Done():
+		return domain.Task{}, ctx.Err()
+	case <-b.proceed:
+		return domain.Task{}, diagnostic()
+	}
+}
+
+func TestPendingWritesCancellationAndFailure(t *testing.T) {
+	b := &blocking{Backend: mock.New(clock), entered: make(chan struct{}), proceed: make(chan struct{})}
+	_, s := createService(t, b)
+	if _, err := s.Refresh(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	before := s.Snapshot()
+	old := disk(t, s)
+	first := make(chan error, 1)
+	go func() { _, err := s.CreateTask(t.Context(), domain.CreateTaskRequest{}); first <- err }()
+	<-b.entered
+	ctx, cancel := context.WithCancel(t.Context())
+	second := make(chan error, 1)
+	go func() { second <- s.DeleteTask(ctx, "mock-note", "inbox-mock") }()
+	limit := time.Now().Add(time.Second * 5)
+	for s.Snapshot().PendingWrites != 2 {
+		if time.Now().After(limit) {
+			t.Fatal("snapshot blocked or count incorrect")
+		}
+		runtime.Gosched()
+	}
+	cancel()
+	if err := <-second; !errors.Is(err, context.Canceled) || s.Snapshot().PendingWrites != 1 {
+		t.Fatal(err)
+	}
+	close(b.proceed)
+	if err := <-first; err == nil || strings.Contains(err.Error(), sentinel) {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(before, s.Snapshot()) || !bytes.Equal(old, disk(t, s)) || b.writes.Load() != 1 {
+		t.Fatal("failed writes changed state")
+	}
+}
