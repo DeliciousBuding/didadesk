@@ -26,7 +26,7 @@ else:
 patterns = [
     ("windows-abs-path", re.compile(r"(?i)[A-Z]:[\\/](?:Users|Code)[\\/]")),
     ("unix-home-path", re.compile(r"(?<![:/\w])/(?:home|Users)/[A-Za-z0-9_.-]+/")),
-    ("private-key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |ED25519 )?PRIVATE KEY-----")),
+    ("private-key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |ED25519 )?PRIVATE KEY-----")),  # leak-guard-allow:LG-CCF1466D
     ("github-token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{30,})\b")),
     ("dida-mcp-token", re.compile(r"\bdp_[A-Za-z0-9_-]{12,}\b")),
     ("jwt", re.compile(r"\beyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}\b")),
