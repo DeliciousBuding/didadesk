@@ -309,6 +309,9 @@ func (m *Model) filteredTasks() []domain.Task {
 }
 
 func (m *Model) findTaskByID(id string) (domain.Task, bool) {
+	if id == "" {
+		return domain.Task{}, false
+	}
 	for _, t := range m.snapshot.Tasks {
 		if t.ID == id && t.IsActive() {
 			return t, true
