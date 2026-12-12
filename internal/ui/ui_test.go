@@ -1061,3 +1061,144 @@ func TestQuickCaptureLauncherCreatesTaskAndDismissesOnEscape(t *testing.T) {
 		t.Fatalf("expected Escape to trigger dismiss, got %d", dismissed)
 	}
 }
+
+func TestCommandPaletteKeepsKeyboardSelectionVisible(t *testing.T) {
+	model, _ := newTestModel(t)
+	tester := mygoui.NewTester(model.View, 900, 560)
+	tester.SetLocale("zh-Hans")
+	tester.Key(mygoui.Cmd, mygoui.KeyK)
+
+	// Wrap to the last command and back. The keyboard target must be on screen.
+	last := len(model.commandPaletteItems()) - 1
+	for _, step := range []struct {
+		key  mygoui.Key
+		want int
+	}{{mygoui.KeyUp, last}, {mygoui.KeyDown, 0}} {
+		tester.Key(0, step.key)
+		if model.commandIndex != step.want {
+			t.Fatalf("selected %d, want %d", model.commandIndex, step.want)
+		}
+		marker, ok := tester.Find("↵")
+		if !ok || marker.W <= 0 || marker.H <= 0 || marker.Y < 0 || marker.Y+marker.H > 560 {
+			t.Fatalf("selected command %d is off screen: marker=%+v found=%t", step.want, marker, ok)
+		}
+	}
+}
+
+func BenchmarkEmptyCommandPalette10k(b *testing.B) {
+	model := &Model{nowFn: fixedTestNow}
+	for i := range 10_000 {
+		model.snapshot.Tasks = append(model.snapshot.Tasks, domain.Task{
+			ID: fmt.Sprint(i), Title: "Synthetic", Tags: []string{"benchmark"},
+		})
+	}
+	b.ReportAllocs()
+	for b.Loop() {
+		if len(model.commandPaletteItems()) < 5 {
+			b.Fatal("expected five task suggestions")
+		}
+	}
+}
+
+func TestCommandPaletteLimitsOnlyEmptySearch(t *testing.T) {
+	model, _ := newTestModel(t)
+	model.snapshot.Tasks = nil
+	for i := range 10 {
+		model.snapshot.Tasks = append(model.snapshot.Tasks, domain.Task{ID: fmt.Sprint(i), Title: "find me"})
+	}
+	for query, want := range map[string]int{"": 5, "find me": 10} {
+		model.commandQuery = query
+		got := 0
+		for _, item := range model.commandPaletteItems() {
+			if strings.HasPrefix(item.key, "task-") {
+				got++
+			}
+		}
+		if got != want {
+			t.Errorf("query %q: got %d tasks, want %d", query, got, want)
+		}
+	}
+}
+
+func TestCommandJumpRevealsTaskHiddenByLocalSearch(t *testing.T) {
+	model, _ := newTestModel(t)
+	model.searchQuery = "unrelated filter"
+	model.commandQuery = "年度体检"
+	for _, item := range model.commandPaletteItems() {
+		if item.key == "task-task-later" {
+			item.run()
+			for _, task := range model.filteredTasks() {
+				if task.ID == "task-later" && task.ID == model.selectedTaskID {
+					return
+				}
+			}
+			t.Fatal("command palette selected a task still hidden by local search")
+		}
+	}
+	t.Fatal("missing task in palette")
+}
+
+func TestQuickCaptureLauncherAutoHideDoesNotHideNewDraft(t *testing.T) {
+	launcher := NewQuickCaptureView(newFakeAppService(t))
+	launcher.PrepareShow()
+	var frameTime time.Time
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		frameTime = c.Now()
+		launcher.View(c)
+	}, quickCaptureWidth, quickCaptureHeight)
+	dismissed := 0
+	launcher.onDismiss = func() { dismissed++ }
+	launcher.hideAt = frameTime.Add(480 * time.Millisecond)
+	tester.Frame()
+	tester.Advance(200 * time.Millisecond)
+	if dismissed != 0 {
+		t.Fatal("hide before confirmation was visible")
+	}
+	if err := tester.Click("全局速记输入框"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("下一条草稿")
+	tester.Advance(500 * time.Millisecond)
+	if dismissed != 0 || launcher.title != "下一条草稿" {
+		t.Fatal("old save confirmation hid a newly typed draft")
+	}
+
+	launcher.title = ""
+	launcher.hideAt = frameTime.Add(480 * time.Millisecond)
+	tester.Frame()
+	tester.Advance(500 * time.Millisecond)
+	if dismissed != 1 {
+		t.Fatal("idle launcher must still hide after success")
+	}
+}
+
+func TestQuickCaptureLauncherRestoresDraftOnReopen(t *testing.T) {
+	svc := newFakeAppService(t)
+	launcher := NewQuickCaptureView(svc)
+	launcher.nowFn = fixedTestNow
+	launcher.PrepareShow()
+	tester := mygoui.NewTester(launcher.View, quickCaptureWidth, quickCaptureHeight)
+	tester.SetLocale("zh-Hans")
+	if err := tester.Click("全局速记输入框"); err != nil {
+		t.Fatal(err)
+	}
+	const draft = "未提交的速记草稿"
+	tester.Type(draft)
+	tester.Key(0, mygoui.KeyEscape)
+	launcher.PrepareShow()
+	tester.Frame()
+	if launcher.title != draft {
+		t.Fatalf("reopening dropped draft: got %q, want %q", launcher.title, draft)
+	}
+	var saved domain.Task
+	launcher.onCreated = func(task domain.Task) { saved = task }
+	tester.Key(0, mygoui.KeyEnter)
+	if saved.Title != draft {
+		t.Fatalf("restored draft did not save: %q", saved.Title)
+	}
+	launcher.PrepareShow()
+	tester.Frame()
+	if launcher.title != "" {
+		t.Fatalf("successful save left zombie draft: %q", launcher.title)
+	}
+}

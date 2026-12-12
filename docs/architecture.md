@@ -4,7 +4,7 @@ DidaDesk 采用严格分层架构，分离桌面呈现、应用状态机与上�
 
 ```text
 cmd/didadesk
-    ├── internal/ui            MyGo 0.10 原生视图（只读 Snapshot + 异步调用 AppService）
+    ├── internal/ui            MyGo 原生视图（只读 Snapshot + 异步调用 AppService）
     └── internal/core          AppService 状态机、并发控制、离线原子缓存、单实例锁
               │
          internal/domain       领域模型、确定性排序/筛选、SingleOccurrenceCapability、脱敏

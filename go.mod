@@ -1,8 +1,8 @@
 module github.com/DeliciousBuding/didadesk
 
-go 1.27.4
+go 1.27.5
 
-require github.com/egoist/mygo v0.10.0
+require github.com/egoist/mygo v0.11.1
 
 require (
 	github.com/ProtonMail/go-crypto v1.4.1 // indirect

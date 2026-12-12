@@ -10,9 +10,11 @@ Every GitHub Release includes:
 | --- | --- | --- |
 | **Windows (`amd64`, `arm64`)** | `didadesk-setup-<ver>-<arch>.exe` (NSIS installer), `didadesk-<ver>-windows-<arch>.zip` (portable `DidaDesk.exe`), `didadesk-<ver>-windows-<arch>.exe` (standalone), `update-windows-<arch>.json` + `.tar.gz` | Supported for installer & ZIP (`DidaDesk.exe`); version-named standalone `.exe` uses manual Releases updates |
 | **macOS (`arm64`, `amd64`)** | `didadesk-<ver>-<arch>.dmg`, `didadesk-<ver>-darwin-<arch>.zip` (`DidaDesk.app`), `update-darwin-<arch>.json` + `.tar.gz` | Supported |
-| **Linux (`amd64`)** | `didadesk-<ver>-linux-amd64.deb`, `.rpm`, `.tar.gz` (with `install.sh`), `update-linux-amd64.json` | Supported for user-writable `~/.local` installs |
+| **Linux (`amd64`)** | `didadesk-<ver>-linux-amd64.deb`, `.rpm`, `.tar.gz` (portable archive), `update-linux-amd64.json` | Supported for user-writable `~/.local` installs |
 
 Every release also ships a unified `SHA256SUMS`, per-platform CycloneDX 1.5 SBOMs (`*.sbom.json`), and GitHub SLSA Build Provenance Attestations.
+
+Release builds pin `CGO_ENABLED=0` so a local C compiler does not change the app's system library requirements. On the Linux runner, the native check uses the executable from the extracted `.deb`, not the loose build output. This checks the delivered launcher and CLI, not an OS installation or a signed update.
 
 ## 2. Verifying Downloads (SHA-256 & Attestation)
 

@@ -2,7 +2,7 @@
 
 ## 项目定位
 
-DidaDesk 是基于 **MyGo 0.10** 原生 UI 与 **DidaCLI** 稳定 JSON 协议边界构建的 `<15MB` 级原生桌面任务伴侣，聚焦于「今日聚焦、极速速记、重复任务单周期安全改期」与 CLI / Agent 共享工作流。
+DidaDesk 是基于 **MyGo** 原生 UI 与 **DidaCLI** 稳定 JSON 协议边界构建的轻量原生桌面任务伴侣（体积目标 <15 MB），聚焦于「今日聚焦、极速速记、重复任务单周期安全改期」与 CLI / Agent 共享工作流。
 
 ## 架构铁律
 
@@ -11,7 +11,7 @@ DidaDesk 是基于 **MyGo 0.10** 原生 UI 与 **DidaCLI** 稳定 JSON 协议边
   - `internal/domain/`：共享领域模型、视图投影与 `SingleOccurrenceCapability` fail-closed 护栏、凭据脱敏。
   - `internal/backend/`：`domain.Backend` 适配器（`didacli`、`mock`），不得引入 UI 依赖。
   - `internal/core/`：应用状态机、`AppService` 门面、离线原子缓存（`cache.json` / `settings.json`）与单实例锁。
-  - `internal/ui/`：MyGo 0.10 原生视图、Design Tokens、keyed 虚拟列表与键盘交互；只依赖 `core.AppService` 和 `domain`，**严禁在 `view()` 构造中做磁盘/网络/子进程 I/O**。
+  - `internal/ui/`：MyGo 原生视图、Design Tokens、keyed 虚拟列表与键盘交互；只依赖 `core.AppService` 和 `domain`，**严禁在 `view()` 构造中做磁盘/网络/子进程 I/O**。
   - `cmd/didadesk/`：命令行入口、后端模式路由（`auto` / `didacli` / `mock`）与单实例启动。
 - **重复任务「仅此周期改期」Fail-Closed 契约**：
   - 凡请求 `ScopeSingleOccurrence`，UI 层、Core 层与 Backend 层三层共同校验 `EvaluateSingleOccurrenceCapability`；

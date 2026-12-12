@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Minimal, GPU-rendered native desktop task companion for <a href="https://dida365.com">Dida365</a> / <a href="https://ticktick.com">TickTick</a></b><br>
-  Built with <a href="https://github.com/egoist/mygo">MyGo 0.10</a> native UI and powered by <a href="https://github.com/DeliciousBuding/dida-cli">DidaCLI</a>.
+  Built with <a href="https://github.com/egoist/mygo">MyGo 0.11.1</a> native UI and powered by <a href="https://github.com/DeliciousBuding/dida-cli">DidaCLI</a>.
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@
 
 ## Why DidaDesk
 
-- **Native GPU UI, Zero Electron**: Built purely in Go with [MyGo 0.10](https://github.com/egoist/mygo) (Direct3D 11 on Windows, Metal on macOS, OpenGL on Linux). Instant startup, low memory footprint, native dark/light DWM & vibrancy framing, and zero bundled Chromium.
+- **Native GPU UI, Zero Electron**: Built purely in Go with [MyGo 0.11.1](https://github.com/egoist/mygo) (Direct3D 11 on Windows, Metal on macOS, OpenGL on Linux). Instant startup, low memory footprint, native dark/light DWM & vibrancy framing, and zero bundled Chromium.
 - **Shared Core with CLI & AI Agents**: Reuses [DidaCLI](https://github.com/DeliciousBuding/dida-cli)'s stable `--json` envelope instead of duplicating Dida365 HTTP/Cookie/OAuth code. Your desktop app, terminal scripts, and coding agents operate on the exact same protocol boundary.
 - **First-Class Single-Occurrence Recurring Reschedule**: Clearly separates **"Only this cycle" (`--occurrence`)** from **"Whole series"**, with **Dry-Run plan preview** and three-layer **fail-closed** guards (automatically disabling single-cycle mode with an explanation for unsupported rules like `ERULE` forgetting-curve or `repeatFrom=2`).
 - **Global Quick-Capture Launcher & Keyboard-First Flow**: System tray + global hotkey (`Alt+Shift+Space`) Liquid Glass quick-capture panel, `Ctrl/Cmd+K` Command Palette (`+ title` capture, view/list switching, fuzzy task jump), keyed virtual task list, native `DateInput`/`TimeInput`/`Calendar`, `TokenField` tag chips, resizable `Split` pane, and Markdown note preview.

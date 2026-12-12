@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>极简、GPU 原生渲染的 <a href="https://dida365.com">滴答清单 (Dida365)</a> / <a href="https://ticktick.com">TickTick</a> 桌面任务伴侣</b><br>
-  基于 <a href="https://github.com/egoist/mygo">MyGo 0.10</a> 原生界面与 <a href="https://github.com/DeliciousBuding/dida-cli">DidaCLI</a> 稳定 JSON 协议内核构建。
+  基于 <a href="https://github.com/egoist/mygo">MyGo 0.11.1</a> 原生界面与 <a href="https://github.com/DeliciousBuding/dida-cli">DidaCLI</a> 稳定 JSON 协议内核构建。
 </p>
 
 <p align="center">
@@ -27,7 +27,7 @@
 
 ## 为什么做 DidaDesk
 
-- **告别臃肿 Electron 客户端**：纯 Go + MyGo 0.10 原生 GPU 渲染（Windows D3D11 / macOS Metal / Linux OpenGL），秒开低内存，同步原生标题栏暗亮色与系统材质。
+- **告别臃肿 Electron 客户端**：纯 Go + MyGo 0.11.1 原生 GPU 渲染（Windows D3D11 / macOS Metal / Linux OpenGL），秒开低内存，同步原生标题栏暗亮色与系统材质。
 - **零重复造轮子，与 CLI / Agent 共享同一协议边界**：通过 `dida ... --json` 稳定信封复用 [DidaCLI](https://github.com/DeliciousBuding/dida-cli) 的认证、同步与写入能力，不复制凭据、不重写协议。
 - **原生一等支持重复任务「仅此周期改期」**：清晰区分「仅此周期（推荐）」与「整组重复」，内置 **Dry-Run 计划预览** 与三层 **Fail-Closed 护栏**（对 `ERULE` 遗忘曲线、`repeatFrom=2` 按完成时间重复等不支持规则自动禁用并说明原因，绝不误改整组）。
 - **全局速记浮窗 + 键盘优先**：系统托盘 + 全局快捷键（`Alt+Shift+Space`）呼出 640×210 Liquid Glass 速记浮窗、`Ctrl/Cmd+K` 命令面板（`+ 标题` 速记 / 切视图 / 模糊跳任务）、Keyed 虚拟化任务列表、原生月历 `DateInput`/`TimeInput`、`TokenField` 标签芯片、可拖拽 `Split` 分栏与 Markdown 备注预览。

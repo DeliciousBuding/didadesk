@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/DeliciousBuding/didadesk/internal/domain"
@@ -195,6 +196,9 @@ func (m *Model) commandPaletteItems() []paletteItem {
 	// Task fuzzy search results.
 	var taskItems []paletteItem
 	for _, task := range m.snapshot.Tasks {
+		if query == "" && len(taskItems) == 5 {
+			break
+		}
 		if !task.IsActive() {
 			continue
 		}
@@ -219,21 +223,7 @@ func (m *Model) commandPaletteItems() []paletteItem {
 			subtitle: sub,
 			category: "任务",
 			icon:     icon,
-			run: func() {
-				// Switch to All if current view does not contain this task.
-				visible := m.filteredTasks()
-				inView := false
-				for _, vt := range visible {
-					if vt.ID == task.ID {
-						inView = true
-						break
-					}
-				}
-				if !inView {
-					m.selectView(domain.ViewAll, "")
-				}
-				m.selectTask(task, true)
-			},
+			run:      func() { m.jumpToTask(task) },
 		})
 	}
 
@@ -254,11 +244,29 @@ func (m *Model) commandPaletteItems() []paletteItem {
 		items = append(items, matchedCommands...)
 	} else {
 		items = append(items, matchedCommands...)
-		// Include top 5 active tasks when query is empty for quick discovery.
-		limit := min(5, len(taskItems))
-		items = append(items, taskItems[:limit]...)
+		items = append(items, taskItems...)
 	}
 	return items
+}
+
+// Prefer the current view when only its local filter hides the target.
+func (m *Model) jumpToTask(task domain.Task) {
+	findRow := func() int {
+		return slices.IndexFunc(m.filteredTasks(), func(t domain.Task) bool { return t.ID == task.ID })
+	}
+	row := findRow()
+	if row < 0 && m.searchQuery != "" {
+		m.searchQuery = ""
+		row = findRow()
+	}
+	if row < 0 {
+		m.selectView(domain.ViewAll, "")
+		row = findRow()
+	}
+	m.selectTask(task, true)
+	if row >= 0 {
+		m.taskListState.ScrollIntoView(row)
+	}
 }
 
 func paletteTaskMatches(t domain.Task, query string) bool {
@@ -285,8 +293,7 @@ func (m *Model) commandPalette(c *mygoui.Context) {
 		search := mygoui.SearchField(c.Key("command-search"), &m.commandQuery).
 			AutoFocus().
 			Placeholder("搜索任务、切换视图，或输入 + <标题> 快速新建…").
-			Label("命令面板搜索框").
-			OnChange(func() { m.commandIndex = 0 })
+			Label("命令面板搜索框")
 
 		items := m.commandPaletteItems()
 		if len(items) == 0 {
@@ -298,10 +305,17 @@ func (m *Model) commandPalette(c *mygoui.Context) {
 			return
 		}
 
+		// Reveal only on keyboard navigation or edits; leave manual scrolling alone.
+		reveal := search.Changed()
+		if reveal {
+			m.commandIndex = 0
+		}
 		if c.Shortcut(0, mygoui.KeyDown) {
+			reveal = true
 			m.commandIndex = (m.commandIndex + 1) % len(items)
 		}
 		if c.Shortcut(0, mygoui.KeyUp) {
+			reveal = true
 			m.commandIndex = (m.commandIndex + len(items) - 1) % len(items)
 		}
 		m.commandIndex = min(max(m.commandIndex, 0), len(items)-1)
@@ -329,6 +343,9 @@ func (m *Model) commandPalette(c *mygoui.Context) {
 					OnClick(func() { activate(item) })
 				if selected {
 					btn.Background(p.navSelected)
+					if reveal {
+						btn.ScrollIntoView()
+					}
 				} else if btn.Hovered() {
 					btn.Background(t.SurfaceHover)
 				}

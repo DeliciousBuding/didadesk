@@ -2,6 +2,15 @@
 
 All notable changes to DidaDesk will be documented in this file.
 
+## [Unreleased]
+
+## [0.1.0-alpha.2] - 2026-12-12
+
+- Use Go 1.27.5 and verify the executable delivered inside the Linux DEB.
+- Preserve unsaved Quick Capture drafts in memory when the floating window is hidden. Its success timeout cannot close a newer draft.
+- Update the native UI and build tooling to MyGo 0.11.1.
+- Keep the selected command visible when navigating with the keyboard. Task jumps reveal filtered results, and the empty palette builds only five task suggestions.
+
 ## [0.1.0-alpha.1] - 2026-11-29
 
 ### Added

@@ -223,9 +223,6 @@ func Open(svc core.AppService, opts OpenOptions) error {
 					mygo.GlobalShortcut.Unregister(registeredHotkey)
 					registeredHotkey = ""
 				}
-				if launcher != nil {
-					launcher.Close()
-				}
 				if tray != nil {
 					tray.Destroy()
 					tray = nil
@@ -280,9 +277,6 @@ func Open(svc core.AppService, opts OpenOptions) error {
 			if registeredHotkey != "" {
 				mygo.GlobalShortcut.Unregister(registeredHotkey)
 				registeredHotkey = ""
-			}
-			if launcher != nil {
-				launcher.Close()
 			}
 			if tray != nil {
 				tray.Destroy()

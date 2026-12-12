@@ -2,6 +2,6 @@
 package version
 
 const (
-	Version    = "0.1.0-alpha.1"
+	Version    = "0.1.0-alpha.2"
 	ProjectURL = "https://github.com/DeliciousBuding/didadesk"
 )

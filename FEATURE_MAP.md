@@ -37,7 +37,7 @@ MYGO_AUTOMATION=.local/verify/didadesk.sock .local/verify/didadesk-e2e.exe --moc
 | 重复任务改期弹窗 | 二选一范围（「仅此周期」推荐 vs「整组重复」）、Fail-Closed 禁用提示、快捷日期 + 原生 `DateInput`/`TimeInput`、Dry-Run 预览卡片 | 详情页「改期…」按钮、列表 `Shift + R`、Command Palette | `reschedule-dialog`, `scope-single-occurrence`, `scope-whole-series`, `reschedule-dry-run`, `reschedule-confirm` | `internal/ui/reschedule_dialog.go` |
 | Command Palette | `+ <标题>` 极速新建、切视图、切清单、切主题、模糊搜任务跳转、唤起速记浮窗 | `Ctrl/Cmd + K` 或顶部「搜索 / 命令」按钮 | `command-palette`, `command-search` | `internal/ui/command_palette.go` |
 | 设置与后端诊断 | 外观主题、后端布尔健康态（Cookie/OpenAPI/MCP/账号一致性）、隐私与离线缓存开关/清缓存、全局快捷键状态、快捷键速查 | `Ctrl/Cmd + ,` 或左下角设置/状态药丸 | `settings-dialog`, `settings-appearance`, `recheck-health` | `internal/ui/settings_dialog.go` |
-| 全局速记浮窗 + 托盘 | 独立 640×210 Liquid Glass 速记浮窗，回车入库自动隐藏、Esc 秒隐 | 默认全局快捷键 `Alt+Shift+Space`、系统托盘菜单、Command Palette | `QuickCaptureView` | `internal/ui/launcher.go`, `internal/ui/window.go` |
+| 全局速记浮窗 + 托盘 | 独立 640×210 Liquid Glass 速记浮窗，回车入库自动隐藏、Esc 秒隐（未提交草稿保留在内存） | 默认全局快捷键 `Alt+Shift+Space`、系统托盘菜单、Command Palette | `QuickCaptureView` | `internal/ui/launcher.go`, `internal/ui/window.go` |
 
 ## 3. 已知坑与验证约束
 
