@@ -4,7 +4,6 @@ import (
 	"context"
 	"runtime"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/DeliciousBuding/didadesk/internal/core"
@@ -41,11 +40,10 @@ type QuickCaptureView struct {
 	inputHandle mygoui.Handle
 	needFocus   bool
 
-	busy      bool
-	feedback  string
-	isError   bool
-	hideMu    sync.Mutex
-	hideTimer *time.Timer
+	busy     bool
+	feedback string
+	isError  bool
+	hideAt   time.Time
 }
 
 // NewQuickCaptureView creates a floating quick-capture view backed by AppService.
@@ -89,23 +87,13 @@ func (q *QuickCaptureView) SetHotkey(keys string) {
 	}
 }
 
-// Close cancels any pending auto-hide timer.
-func (q *QuickCaptureView) Close() {
-	q.hideMu.Lock()
-	defer q.hideMu.Unlock()
-	if q.hideTimer != nil {
-		q.hideTimer.Stop()
-		q.hideTimer = nil
-	}
-}
-
-// PrepareShow resets transient feedback, refreshes project list from snapshot, and focuses input.
+// PrepareShow refreshes the destination choices and restores the in-memory draft.
 func (q *QuickCaptureView) PrepareShow() {
-	q.Close()
+	q.hideAt = time.Time{}
 	q.syncMetadataFromService()
-	q.title = ""
-	q.feedback = ""
-	q.isError = false
+	if !q.busy && !q.isError {
+		q.feedback = ""
+	}
 	q.needFocus = true
 	if q.panel != nil {
 		q.inputHandle.Focus()
@@ -166,9 +154,10 @@ func (q *QuickCaptureView) projectIDForLabel(label string) string {
 }
 
 func (q *QuickCaptureView) dismiss() {
-	q.Close()
-	q.feedback = ""
-	q.isError = false
+	q.hideAt = time.Time{}
+	if !q.busy && !q.isError {
+		q.feedback = ""
+	}
 	if q.onDismiss != nil {
 		q.onDismiss()
 	}
@@ -234,16 +223,7 @@ func (q *QuickCaptureView) submit() {
 				q.onCreated(created)
 			}
 			if q.panel != nil {
-				q.hideMu.Lock()
-				if q.hideTimer != nil {
-					q.hideTimer.Stop()
-				}
-				q.hideTimer = time.AfterFunc(480*time.Millisecond, func() {
-					mygo.RunOnMain(func() {
-						q.dismiss()
-					})
-				})
-				q.hideMu.Unlock()
+				q.hideAt = time.Now().Add(480 * time.Millisecond)
 			} else if q.onDismiss != nil {
 				q.onDismiss()
 			}
@@ -300,6 +280,10 @@ func (q *QuickCaptureView) View(c *mygoui.Context) {
 				if q.needFocus {
 					q.needFocus = false
 					q.inputHandle.RequestFocus(c)
+				}
+				if input.Changed() {
+					q.hideAt = time.Time{}
+					q.feedback, q.isError = "", false
 				}
 				if input.Submitted() {
 					q.submit()
@@ -429,6 +413,15 @@ func (q *QuickCaptureView) View(c *mygoui.Context) {
 			})
 		})
 	})
+	// Keep confirmation on screen briefly using a native frame, not a
+	// background timer that can dismiss a later launcher session.
+	if !q.hideAt.IsZero() {
+		if remaining := q.hideAt.Sub(c.Now()); remaining > 0 {
+			c.After(remaining)
+		} else {
+			q.dismiss()
+		}
+	}
 }
 
 func formatHotkeyDisplay(acc string) string {

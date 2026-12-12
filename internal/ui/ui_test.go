@@ -1137,3 +1137,68 @@ func TestCommandJumpRevealsTaskHiddenByLocalSearch(t *testing.T) {
 	}
 	t.Fatal("missing task in palette")
 }
+
+func TestQuickCaptureLauncherAutoHideDoesNotHideNewDraft(t *testing.T) {
+	launcher := NewQuickCaptureView(newFakeAppService(t))
+	launcher.PrepareShow()
+	var frameTime time.Time
+	tester := mygoui.NewTester(func(c *mygoui.Context) {
+		frameTime = c.Now()
+		launcher.View(c)
+	}, quickCaptureWidth, quickCaptureHeight)
+	dismissed := 0
+	launcher.onDismiss = func() { dismissed++ }
+	launcher.hideAt = frameTime.Add(480 * time.Millisecond)
+	tester.Frame()
+	tester.Advance(200 * time.Millisecond)
+	if dismissed != 0 {
+		t.Fatal("hide before confirmation was visible")
+	}
+	if err := tester.Click("全局速记输入框"); err != nil {
+		t.Fatal(err)
+	}
+	tester.Type("下一条草稿")
+	tester.Advance(500 * time.Millisecond)
+	if dismissed != 0 || launcher.title != "下一条草稿" {
+		t.Fatal("old save confirmation hid a newly typed draft")
+	}
+
+	launcher.title = ""
+	launcher.hideAt = frameTime.Add(480 * time.Millisecond)
+	tester.Frame()
+	tester.Advance(500 * time.Millisecond)
+	if dismissed != 1 {
+		t.Fatal("idle launcher must still hide after success")
+	}
+}
+
+func TestQuickCaptureLauncherRestoresDraftOnReopen(t *testing.T) {
+	svc := newFakeAppService(t)
+	launcher := NewQuickCaptureView(svc)
+	launcher.nowFn = fixedTestNow
+	launcher.PrepareShow()
+	tester := mygoui.NewTester(launcher.View, quickCaptureWidth, quickCaptureHeight)
+	tester.SetLocale("zh-Hans")
+	if err := tester.Click("全局速记输入框"); err != nil {
+		t.Fatal(err)
+	}
+	const draft = "未提交的速记草稿"
+	tester.Type(draft)
+	tester.Key(0, mygoui.KeyEscape)
+	launcher.PrepareShow()
+	tester.Frame()
+	if launcher.title != draft {
+		t.Fatalf("reopening dropped draft: got %q, want %q", launcher.title, draft)
+	}
+	var saved domain.Task
+	launcher.onCreated = func(task domain.Task) { saved = task }
+	tester.Key(0, mygoui.KeyEnter)
+	if saved.Title != draft {
+		t.Fatalf("restored draft did not save: %q", saved.Title)
+	}
+	launcher.PrepareShow()
+	tester.Frame()
+	if launcher.title != "" {
+		t.Fatalf("successful save left zombie draft: %q", launcher.title)
+	}
+}

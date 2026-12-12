@@ -4,6 +4,7 @@ All notable changes to DidaDesk will be documented in this file.
 
 ## [Unreleased]
 
+- Preserve unsaved Quick Capture drafts in memory when the floating window is hidden. Its success timeout cannot close a newer draft.
 - Update the native UI and build tooling to MyGo 0.11.1.
 - Keep the selected command visible when navigating with the keyboard. Task jumps reveal filtered results, and the empty palette builds only five task suggestions.
 
