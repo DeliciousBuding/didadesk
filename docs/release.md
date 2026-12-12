@@ -14,6 +14,8 @@ Every GitHub Release includes:
 
 Every release also ships a unified `SHA256SUMS`, per-platform CycloneDX 1.5 SBOMs (`*.sbom.json`), and GitHub SLSA Build Provenance Attestations.
 
+Release builds pin `CGO_ENABLED=0` so a local C compiler does not change the app's system library requirements. On the Linux runner, the native check uses the executable from the extracted `.deb`, not the loose build output. This checks the delivered launcher and CLI, not an OS installation or a signed update.
+
 ## 2. Verifying Downloads (SHA-256 & Attestation)
 
 Verify checksums before running an artifact:
